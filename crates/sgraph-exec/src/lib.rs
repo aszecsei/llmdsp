@@ -14,8 +14,8 @@ pub mod state;
 pub mod stream_key;
 
 pub use graph::{
-    CompiledGraph, CompiledNode, LoadError, ParamSource, PortSource, check_root_conformance, compile,
-    compile_root,
+    CompiledGraph, CompiledNode, LoadError, Loaded, LoadedNode, ParamSource, PortSource, compile,
+    compile_root, load, load_root,
 };
 pub use node::{
     Contract, CostClass, EvalCtx, EvalError, Node, NodeCtx, NodeDeclaration, NodeFactory, NodeRole,

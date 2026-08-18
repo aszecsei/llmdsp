@@ -9,7 +9,9 @@
 mod common;
 
 use common::registry;
-use sgraph_exec::{CompiledGraph, LoadError, NodeRegistry, PortSource, compile, compile_root};
+use sgraph_exec::{
+    CompiledGraph, LoadError, NodeRegistry, PortSource, compile, compile_root, load, load_root,
+};
 use sgraph_format::{SignalKind, Workflow};
 
 /// The flat parameter case section 9 insists must stay trivial: source, a
@@ -38,8 +40,25 @@ fn compile_ok(source: &str) -> CompiledGraph {
     compile_root(&parse(source), &registry()).expect("workflow should compile")
 }
 
-fn compile_err(source: &str) -> LoadError {
+/// Every reason the workflow will not run.
+fn errors(source: &str) -> Vec<LoadError> {
     compile_root(&parse(source), &registry()).expect_err("workflow should be rejected")
+}
+
+/// As above, without the root conformance profile.
+fn only_embeddable_error(source: &str) -> LoadError {
+    let mut found = compile(&parse(source), &registry()).expect_err("should be rejected");
+    assert_eq!(found.len(), 1, "expected exactly one diagnostic, got {found:#?}");
+    found.remove(0)
+}
+
+/// The single reason, asserting there is exactly one. Most of the cases below
+/// have one mistake and must report one message; a cascade of consequential
+/// errors is itself a defect.
+fn only_error(source: &str) -> LoadError {
+    let mut found = errors(source);
+    assert_eq!(found.len(), 1, "expected exactly one diagnostic, got {found:#?}");
+    found.remove(0)
 }
 
 /// The id of the node at `index` in evaluation order.
@@ -139,7 +158,7 @@ fn an_edge_carrying_the_wrong_signal_type_is_rejected_with_both_types() {
       ]
     }"#;
     assert_eq!(
-        compile_err(source),
+        only_error(source),
         LoadError::SignalTypeMismatch {
             from: "src.dist".to_string(),
             to: "out.in".to_string(),
@@ -164,7 +183,9 @@ fn a_multi_token_proposal_cannot_feed_a_port_that_means_the_token() {
         { "from": { "node": "many", "port": "tokens" }, "to": { "node": "one", "port": "token" } }
       ]
     }"#;
-    assert!(matches!(compile_err(source), LoadError::ArityMismatch { .. }));
+    // Compiled as a subgraph: this fragment has no Logits source, and root
+    // conformance is a separate question from whether the wiring type-checks.
+    assert!(matches!(only_embeddable_error(source), LoadError::ArityMismatch { .. }));
 }
 
 #[test]
@@ -188,7 +209,7 @@ fn an_unknown_port_names_the_ports_the_node_actually_has() {
         { "from": { "node": "src", "port": "logits" }, "to": { "node": "out", "port": "in" } }
       ]
     }"#;
-    let LoadError::UnknownOutputPort { available, .. } = compile_err(source) else {
+    let LoadError::UnknownOutputPort { available, .. } = only_error(source) else {
         panic!("expected an unknown-port error");
     };
     assert_eq!(available, "dist");
@@ -204,7 +225,7 @@ fn an_edge_to_a_node_that_does_not_exist_is_rejected() {
         { "from": { "node": "src", "port": "dist" }, "to": { "node": "ghost", "port": "in" } }
       ]
     }"#;
-    assert_eq!(compile_err(source), LoadError::UnknownEdgeNode { id: "ghost".to_string() });
+    assert_eq!(only_error(source), LoadError::UnknownEdgeNode { id: "ghost".to_string() });
 }
 
 #[test]
@@ -221,7 +242,7 @@ fn an_unconnected_input_port_is_rejected_because_there_is_no_absent_signal() {
       "edges": []
     }"#;
     assert_eq!(
-        compile_err(source),
+        only_error(source),
         LoadError::PortNotConnected { target: "out.in".to_string() }
     );
 }
@@ -244,7 +265,7 @@ fn a_port_fed_by_two_edges_is_rejected() {
       ]
     }"#;
     assert_eq!(
-        compile_err(source),
+        only_error(source),
         LoadError::PortDrivenTwice { target: "out.in".to_string() }
     );
 }
@@ -270,7 +291,7 @@ fn a_dist_may_not_fan_out_without_an_explicit_split() {
       ]
     }"#;
     assert_eq!(
-        compile_err(source),
+        only_error(source),
         LoadError::ImplicitDistFanOut { port: "src.dist".to_string(), consumers: 2 }
     );
 }
@@ -327,7 +348,17 @@ fn a_parameter_cannot_be_driven_by_a_dist() {
         { "from": { "node": "pick",  "port": "token" }, "to": { "node": "out",   "port": "in" } }
       ]
     }"#;
-    assert!(matches!(compile_err(source), LoadError::ParamNotDrivable { .. }));
+    // Two problems, and both are real: the dist went to a parameter, and the
+    // input port it should have gone to is therefore empty.
+    let found = errors(source);
+    assert!(
+        found.iter().any(|e| matches!(e, LoadError::ParamNotDrivable { .. })),
+        "{found:#?}"
+    );
+    assert!(
+        found.iter().any(|e| matches!(e, LoadError::PortNotConnected { .. })),
+        "{found:#?}"
+    );
 }
 
 #[test]
@@ -351,7 +382,7 @@ fn a_structural_parameter_is_not_a_wiring_target() {
         { "from": { "node": "pick", "port": "token" }, "to": { "node": "out",  "port": "in" } }
       ]
     }"#;
-    let LoadError::UnknownInputPort { available, .. } = compile_err(source) else {
+    let LoadError::UnknownInputPort { available, .. } = only_error(source) else {
         panic!("a choice parameter should not be a wiring target");
     };
     assert_eq!(available, "dist", "on_empty must not be offered as a target");
@@ -380,8 +411,9 @@ fn a_cycle_on_the_dist_path_is_reported_with_every_node_in_the_loop() {
         { "from": { "node": "b", "port": "dist" }, "to": { "node": "a", "port": "dist" } }
       ]
     }"#;
-    let LoadError::Cycle { cycle } = compile(&parse(source), &registry()).expect_err("a loop")
-    else {
+    let mut found = compile(&parse(source), &registry()).expect_err("a loop");
+    assert_eq!(found.len(), 1, "{found:#?}");
+    let LoadError::Cycle { cycle } = found.remove(0) else {
         panic!("expected a cycle error");
     };
     assert!(cycle.contains(&"a".to_string()), "{cycle:?}");
@@ -411,7 +443,7 @@ fn two_stochastic_nodes_that_would_share_a_stream_are_rejected() {
       ]
     }"#;
     assert_eq!(
-        compile_err(source),
+        only_error(source),
         LoadError::StreamKeyCollision { first: "one".to_string(), second: "two".to_string() }
     );
 }
@@ -451,7 +483,7 @@ fn a_root_workflow_may_not_declare_inputs() {
       "nodes": [ { "id": "src", "type": "TestLogits" } ],
       "edges": []
     }"#;
-    assert_eq!(compile_err(source), LoadError::RootHasInputs { count: 1 });
+    assert_eq!(only_error(source), LoadError::RootHasInputs { count: 1 });
 }
 
 #[test]
@@ -462,7 +494,7 @@ fn a_root_workflow_declares_exactly_one_output() {
       "nodes": [ { "id": "src", "type": "TestLogits" } ],
       "edges": []
     }"#;
-    assert_eq!(compile_err(source), LoadError::RootOutputCount { count: 0 });
+    assert_eq!(only_error(source), LoadError::RootOutputCount { count: 0 });
 }
 
 #[test]
@@ -474,7 +506,7 @@ fn a_root_workflows_output_is_a_token_seq() {
       "edges": []
     }"#;
     assert_eq!(
-        compile_err(source),
+        only_error(source),
         LoadError::RootOutputType { name: "probe".to_string(), found: SignalKind::Scalar }
     );
 }
@@ -492,7 +524,7 @@ fn a_root_workflow_needs_a_logits_source() {
         { "from": { "node": "many", "port": "tokens" }, "to": { "node": "out", "port": "in" } }
       ]
     }"#;
-    assert_eq!(compile_err(source), LoadError::RootHasNoSource);
+    assert_eq!(only_error(source), LoadError::RootHasNoSource);
 }
 
 #[test]
@@ -514,10 +546,11 @@ fn a_workflow_that_is_not_root_conforming_is_still_a_valid_subgraph() {
 
     // ...but only because of its interface. Its wiring still has to be sound:
     // `one.token` is unconnected here.
-    assert!(matches!(
-        compile(&workflow, &registry()),
-        Err(LoadError::PortNotConnected { .. })
-    ));
+    let embedded = compile(&workflow, &registry()).expect_err("wiring is still unsound");
+    assert!(
+        embedded.iter().any(|e| matches!(e, LoadError::PortNotConnected { .. })),
+        "{embedded:#?}"
+    );
 }
 
 // ----------------------------------------------------------------- basics
@@ -530,7 +563,7 @@ fn an_unknown_node_type_is_reported_against_the_node_that_names_it() {
       "nodes": [ { "id": "temp", "type": "Temperature" } ],
       "edges": []
     }"#;
-    let LoadError::Build { id, .. } = compile_err(source) else {
+    let LoadError::Build { id, .. } = only_error(source) else {
         panic!("expected a build error naming the node");
     };
     assert_eq!(id, "temp");
@@ -547,7 +580,7 @@ fn two_nodes_may_not_share_an_id() {
       ],
       "edges": []
     }"#;
-    assert_eq!(compile_err(source), LoadError::DuplicateNodeId { id: "src".to_string() });
+    assert_eq!(only_error(source), LoadError::DuplicateNodeId { id: "src".to_string() });
 }
 
 #[test]
@@ -558,13 +591,13 @@ fn a_node_id_containing_the_path_separator_is_rejected_at_load() {
       "nodes": [ { "id": "loop/src", "type": "TestLogits" } ],
       "edges": []
     }"#;
-    assert!(matches!(compile_err(source), LoadError::NodeId { .. }));
+    assert!(matches!(only_error(source), LoadError::NodeId { .. }));
 }
 
 #[test]
 fn a_future_schema_version_is_refused_before_anything_else_is_examined() {
     let source = r#"{ "schema_version": 99, "nodes": [ { "id": "?", "type": "Nope" } ] }"#;
-    assert_eq!(compile_err(source), LoadError::SchemaVersion { found: 99, expected: 1 });
+    assert_eq!(only_error(source), LoadError::SchemaVersion { found: 99, expected: 1 });
 }
 
 #[test]
@@ -581,7 +614,7 @@ fn a_subgraph_reference_is_refused_with_a_message_that_says_why() {
       "edges": []
     }"#;
     assert_eq!(
-        compile_err(source),
+        only_error(source),
         LoadError::SubgraphNotInlined { id: "loop_a".to_string() }
     );
 }
@@ -589,9 +622,190 @@ fn a_subgraph_reference_is_refused_with_a_message_that_says_why() {
 #[test]
 fn an_empty_registry_reports_that_it_has_nothing_rather_than_a_bare_miss() {
     let workflow = parse(STRAIGHT_CHAIN);
-    let error = compile_root(&workflow, &NodeRegistry::new()).expect_err("nothing is registered");
+    let found = compile_root(&workflow, &NodeRegistry::new()).expect_err("nothing is registered");
+    assert_eq!(found.len(), 1, "an unbuildable node is fatal: {found:#?}");
     assert!(
-        error.to_string().contains("no node types are registered"),
-        "an empty palette should say so rather than trail off: {error}"
+        found[0].to_string().contains("no node types are registered"),
+        "an empty palette should say so rather than trail off: {}",
+        found[0]
+    );
+}
+
+// ------------------------------------------------------------ error model
+//
+// Fatal errors stop the load and are reported alone, because nothing after
+// the first is trustworthy. Everything else leaves a document worth showing
+// someone, so it is collected and the workflow still loads.
+
+/// Three independent mistakes: a type mismatch, an unconnected port on a
+/// different node, and a stream key shared by two stochastic nodes.
+const THREE_PROBLEMS: &str = r#"{
+  "schema_version": 1,
+  "outputs": [ { "name": "out", "type": "token_seq" } ],
+  "nodes": [
+    { "id": "src",  "type": "TestLogits" },
+    { "id": "one",  "uid": "9f1c4d2e-0000-4000-8000-000000000001", "type": "TestRoll" },
+    { "id": "two",  "uid": "9f1c4d2e-0000-4000-8000-000000000001", "type": "TestRoll" },
+    { "id": "gate", "type": "TestRequireNonEmpty" },
+    { "id": "out",  "type": "TestOutput" }
+  ],
+  "edges": [
+    { "from": { "node": "src", "port": "dist" },  "to": { "node": "out", "port": "in" } }
+  ]
+}"#;
+
+#[test]
+fn every_non_fatal_problem_is_reported_at_once() {
+    // A user fixing one error per recompile is a user who stops using the
+    // validator, so section 5.1's surface wants the whole list.
+    let found = errors(THREE_PROBLEMS);
+    assert!(
+        found.iter().any(|e| matches!(e, LoadError::SignalTypeMismatch { .. })),
+        "{found:#?}"
+    );
+    assert!(
+        found.iter().any(|e| matches!(e, LoadError::PortNotConnected { .. })),
+        "{found:#?}"
+    );
+    assert!(
+        found.iter().any(|e| matches!(e, LoadError::StreamKeyCollision { .. })),
+        "{found:#?}"
+    );
+    assert!(found.iter().all(|e| !e.is_fatal()), "none of these stop the load: {found:#?}");
+}
+
+#[test]
+fn a_workflow_with_non_fatal_problems_still_loads() {
+    // The distinction the whole model turns on: these stop it running, not
+    // reading. The Canvas has to be able to open a graph mid-edit and show the
+    // faults rather than refuse the file.
+    let loaded = load_root(&parse(THREE_PROBLEMS), &registry()).expect("nothing fatal here");
+    assert!(!loaded.is_runnable());
+    assert_eq!(loaded.nodes().len(), 5);
+    assert_eq!(loaded.nodes()[0].id(), "src");
+
+    let reported = loaded.errors().len();
+    let returned = loaded.into_runnable().expect_err("not runnable");
+    assert_eq!(returned.len(), reported, "into_runnable must return what it reported");
+}
+
+#[test]
+fn a_clean_workflow_loads_with_nothing_to_report() {
+    let loaded = load_root(&parse(STRAIGHT_CHAIN), &registry()).expect("valid");
+    assert!(loaded.is_runnable());
+    assert!(loaded.errors().is_empty());
+    assert_eq!(loaded.into_runnable().expect("runnable").len(), 4);
+}
+
+#[test]
+fn a_fatal_error_stops_the_load_and_is_reported_alone() {
+    // Two nodes share an id *and* the graph has other problems. Nothing after
+    // the duplicate is trustworthy -- every edge naming that id is ambiguous --
+    // so the one message is the honest answer.
+    let source = r#"{
+      "schema_version": 1,
+      "outputs": [ { "name": "out", "type": "scalar" } ],
+      "nodes": [
+        { "id": "src", "type": "TestLogits" },
+        { "id": "src", "type": "TestLogits" },
+        { "id": "out", "type": "TestOutput" }
+      ],
+      "edges": [
+        { "from": { "node": "ghost", "port": "x" }, "to": { "node": "out", "port": "in" } }
+      ]
+    }"#;
+    let fatal = load_root(&parse(source), &registry()).expect_err("duplicate ids are fatal");
+    assert!(fatal.is_fatal());
+    assert_eq!(fatal, LoadError::DuplicateNodeId { id: "src".to_string() });
+
+    // At the API boundary it is simply a one-element list, so a caller has a
+    // single shape to handle.
+    assert_eq!(errors(source), vec![LoadError::DuplicateNodeId { id: "src".to_string() }]);
+}
+
+#[test]
+fn a_rejected_edge_does_not_also_report_its_target_as_unconnected() {
+    // The cascade this suppresses: the author plainly meant to connect that
+    // port, so telling them it is empty adds nothing to telling them the types
+    // disagree.
+    let source = r#"{
+      "schema_version": 1,
+      "outputs": [ { "name": "out", "type": "token_seq" } ],
+      "nodes": [
+        { "id": "src", "type": "TestLogits" },
+        { "id": "out", "type": "TestOutput" }
+      ],
+      "edges": [
+        { "from": { "node": "src", "port": "dist" }, "to": { "node": "out", "port": "in" } }
+      ]
+    }"#;
+    let found = errors(source);
+    assert_eq!(found.len(), 1, "one mistake should give one message: {found:#?}");
+}
+
+#[test]
+fn independent_cycles_are_each_reported() {
+    // One pass over the strongly connected components finds them all, so a
+    // graph with two knots does not need two rounds of fixing.
+    let source = r#"{
+      "schema_version": 1,
+      "inputs":  [ { "name": "in",  "type": "dist" } ],
+      "outputs": [ { "name": "out", "type": "dist" } ],
+      "nodes": [
+        { "id": "a", "type": "TestScale" },
+        { "id": "b", "type": "TestScale" },
+        { "id": "c", "type": "TestScale" },
+        { "id": "d", "type": "TestScale" }
+      ],
+      "edges": [
+        { "from": { "node": "a", "port": "dist" }, "to": { "node": "b", "port": "dist" } },
+        { "from": { "node": "b", "port": "dist" }, "to": { "node": "a", "port": "dist" } },
+        { "from": { "node": "c", "port": "dist" }, "to": { "node": "d", "port": "dist" } },
+        { "from": { "node": "d", "port": "dist" }, "to": { "node": "c", "port": "dist" } }
+      ]
+    }"#;
+    let found = compile(&parse(source), &registry()).expect_err("two loops");
+    let cycles: Vec<&LoadError> =
+        found.iter().filter(|e| matches!(e, LoadError::Cycle { .. })).collect();
+    assert_eq!(cycles.len(), 2, "{found:#?}");
+}
+
+#[test]
+fn several_root_conformance_clauses_can_fail_together() {
+    // The clauses are independent where they can be, so a workflow is told
+    // everything about its interface at once rather than one clause per fix.
+    let source = r#"{
+      "schema_version": 1,
+      "inputs":  [ { "name": "in", "type": "dist" } ],
+      "outputs": [],
+      "nodes": [ { "id": "many", "type": "TestMultiToken" } ],
+      "edges": []
+    }"#;
+    let found = errors(source);
+    assert!(found.contains(&LoadError::RootHasInputs { count: 1 }), "{found:#?}");
+    assert!(found.contains(&LoadError::RootOutputCount { count: 0 }), "{found:#?}");
+    assert!(found.contains(&LoadError::RootHasNoSource), "{found:#?}");
+}
+
+#[test]
+fn a_workflow_that_only_fails_conformance_still_loads_as_a_subgraph() {
+    // Same document, two questions. This is what makes muxing two complete
+    // samplers expressible without a special case (section 4.6).
+    let source = r#"{
+      "schema_version": 1,
+      "inputs":  [ { "name": "in",  "type": "dist" } ],
+      "outputs": [ { "name": "out", "type": "dist" } ],
+      "nodes": [ { "id": "scale", "type": "TestScale" } ],
+      "edges": []
+    }"#;
+    let as_root = load_root(&parse(source), &registry()).expect("nothing fatal");
+    assert!(!as_root.is_runnable());
+
+    // As a subgraph its only remaining fault is the unconnected input, which
+    // the child's own `inputs` will feed once inlining exists.
+    let embedded = load(&parse(source), &registry()).expect("nothing fatal");
+    assert_eq!(
+        embedded.errors(),
+        [LoadError::PortNotConnected { target: "scale.dist".to_string() }]
     );
 }

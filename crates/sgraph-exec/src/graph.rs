@@ -6,6 +6,28 @@
 //! so a rejection names the clause it failed rather than reporting that
 //! something was wrong.
 //!
+//! # Loading and running are different questions
+//!
+//! Most problems with a workflow stop it *running* without stopping it
+//! *loading*. An unconnected port, a type mismatch, a cycle -- each of those
+//! leaves a perfectly inspectable document that the Canvas should render with
+//! its faults marked, not refuse to open. So [`load`] returns a [`Loaded`] that
+//! carries the node list *and* everything wrong with it, and only
+//! [`Loaded::into_runnable`] insists on a clean bill.
+//!
+//! A few problems are different in kind: we cannot proceed at all. An unknown
+//! schema version means we do not know how to read the document; a duplicate
+//! node id means every edge naming it is ambiguous; a node that fails to build
+//! has no ports, so no edge touching it can be checked. These are **fatal**
+//! ([`LoadError::is_fatal`]), reported one at a time because nothing after the
+//! first is trustworthy. At the API boundary a fatal error is simply a
+//! single-element list, so callers have one shape to handle.
+//!
+//! Non-fatal errors are collected, and deliberately de-duplicated against each
+//! other: an edge rejected for a type mismatch does not *also* report its
+//! target port as unconnected, because the author's intent was plain and the
+//! second message only adds noise.
+//!
 //! # Topological order is the storage order
 //!
 //! Nodes are permuted into evaluation order and stored that way, so every
@@ -24,13 +46,14 @@
 //! is written so that inlining produces the same flat node list this does,
 //! rather than a second execution path.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fmt;
 
 use petgraph::algo::tarjan_scc;
 use petgraph::graph::{DiGraph, NodeIndex as PetIndex};
 use sgraph_format::{Arity, NodeBody, SignalKind, Workflow};
 
-use crate::node::{Node, NodeRole};
+use crate::node::{Node, NodeRole, PortSpec};
 use crate::params::ParamType;
 use crate::path::{InstancePath, PathError};
 use crate::registry::{BuildError, NodeConfig, NodeRegistry};
@@ -46,6 +69,7 @@ use crate::stream_key::StreamKey;
 /// which is the failure mode section 5.1 exists to prevent.
 #[derive(Debug, Clone, thiserror::Error, PartialEq)]
 pub enum LoadError {
+    // -------------------------------------------------------------- fatal
     #[error("workflow declares schema_version {found}, but this runtime speaks version {expected}")]
     SchemaVersion { found: u32, expected: u32 },
 
@@ -72,6 +96,7 @@ pub enum LoadError {
     )]
     SubgraphNotInlined { id: String },
 
+    // ---------------------------------------------------------- non-fatal
     #[error("edge refers to node {id:?}, which this workflow does not declare")]
     UnknownEdgeNode { id: String },
 
@@ -127,7 +152,6 @@ pub enum LoadError {
     )]
     StreamKeyCollision { first: String, second: String },
 
-    // ------------------------------------------------ root conformance
     #[error(
         "not root-conforming: a root workflow declares no inputs, because it obtains \
          distributions from Logits sources bound to contexts rather than from a caller. \
@@ -143,6 +167,35 @@ pub enum LoadError {
 
     #[error("not root-conforming: a root workflow contains at least one Logits source, and this one contains none")]
     RootHasNoSource,
+}
+
+impl LoadError {
+    /// Whether this error stops the load itself, rather than merely stopping
+    /// the graph from running.
+    ///
+    /// Fatal means analysis cannot continue in any useful way, so reporting it
+    /// alone is honest and reporting anything alongside it would be guesswork:
+    ///
+    /// - the schema version is not one we know how to read;
+    /// - a node id is duplicated, so every edge naming it is ambiguous, or is
+    ///   unusable as a path segment, so the node has no identity;
+    /// - a node could not be built, so it has no ports and no edge touching it
+    ///   can be type-checked -- and excluding it would turn every such edge
+    ///   into a false "no such node" report;
+    /// - a subgraph could not be inlined, so part of the graph is simply
+    ///   missing.
+    ///
+    /// Everything else leaves a document worth showing someone.
+    pub fn is_fatal(&self) -> bool {
+        matches!(
+            self,
+            LoadError::SchemaVersion { .. }
+                | LoadError::NodeId { .. }
+                | LoadError::DuplicateNodeId { .. }
+                | LoadError::Build { .. }
+                | LoadError::SubgraphNotInlined { .. }
+        )
+    }
 }
 
 // ------------------------------------------------------------- the graph
@@ -163,6 +216,44 @@ pub struct PortSource {
 pub struct ParamSource {
     pub param: &'static str,
     pub source: PortSource,
+}
+
+/// One node, built and identified, before it is known whether the graph around
+/// it is sound.
+pub struct LoadedNode {
+    id: String,
+    path: InstancePath,
+    stream_key: StreamKey,
+    node: Box<dyn Node>,
+}
+
+impl LoadedNode {
+    /// As written in the workflow. Distinct from [`path`](Self::path), which is
+    /// the same thing only until subgraph inlining exists.
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    pub fn path(&self) -> &InstancePath {
+        &self.path
+    }
+
+    pub fn stream_key(&self) -> &StreamKey {
+        &self.stream_key
+    }
+
+    pub fn node(&self) -> &dyn Node {
+        self.node.as_ref()
+    }
+}
+
+impl fmt::Debug for LoadedNode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LoadedNode")
+            .field("id", &self.id)
+            .field("type", &self.node.declaration().type_name)
+            .finish()
+    }
 }
 
 pub struct CompiledNode {
@@ -195,12 +286,23 @@ impl CompiledNode {
     pub fn param_sources(&self) -> &[ParamSource] {
         &self.param_sources
     }
+
+    /// Dynamic parameters *not* driven by an edge, which therefore still need a
+    /// literal or argument binding. Decided at load: a parameter either has an
+    /// incoming edge or it does not, and that never changes per request.
+    pub fn undriven_params(&self) -> impl Iterator<Item = &'static ParamType> {
+        self.node
+            .declaration()
+            .dynamic_params()
+            .filter(|spec| !self.param_sources.iter().any(|driven| driven.param == spec.name))
+            .map(|spec| &spec.ty)
+    }
 }
 
 /// Renders the graph's shape rather than its node objects, which are trait
 /// objects and have nothing useful to print.
-impl std::fmt::Debug for CompiledNode {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for CompiledNode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("CompiledNode")
             .field("path", &self.path.as_str())
             .field("type", &self.node.declaration().type_name)
@@ -214,12 +316,6 @@ impl std::fmt::Debug for CompiledNode {
 /// edge resolved to an index.
 pub struct CompiledGraph {
     nodes: Vec<CompiledNode>,
-}
-
-impl std::fmt::Debug for CompiledGraph {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_list().entries(&self.nodes).finish()
-    }
 }
 
 impl CompiledGraph {
@@ -252,14 +348,106 @@ impl CompiledGraph {
     }
 }
 
-// ----------------------------------------------------------------- compile
+impl fmt::Debug for CompiledGraph {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_list().entries(&self.nodes).finish()
+    }
+}
 
-/// Validates and schedules a workflow that may be embedded as a subgraph.
+// ------------------------------------------------------------------ loaded
+
+/// A workflow that could be read, together with everything wrong with it.
+///
+/// Obtainable whenever no *fatal* error occurred, which is the common case even
+/// for a graph mid-edit. The node list is real -- built, identified, ready to
+/// inspect -- and [`errors`](Self::errors) says why it will not run.
+pub struct Loaded {
+    nodes: Vec<LoadedNode>,
+    wiring: Wiring,
+    /// `None` only when a cycle prevented one, which is itself an error.
+    order: Option<Vec<usize>>,
+    errors: Vec<LoadError>,
+}
+
+impl Loaded {
+    /// The nodes, in the order the workflow declared them.
+    pub fn nodes(&self) -> &[LoadedNode] {
+        &self.nodes
+    }
+
+    /// Everything preventing this workflow from running. Empty means runnable.
+    pub fn errors(&self) -> &[LoadError] {
+        &self.errors
+    }
+
+    pub fn is_runnable(&self) -> bool {
+        self.errors.is_empty()
+    }
+
+    /// Schedules the graph, or reports every reason it cannot be.
+    pub fn into_runnable(self) -> Result<CompiledGraph, Vec<LoadError>> {
+        if !self.errors.is_empty() {
+            return Err(self.errors);
+        }
+        let order = self.order.expect("an unschedulable graph records a cycle error");
+        Ok(assemble(self.nodes, self.wiring, &order))
+    }
+}
+
+impl fmt::Debug for Loaded {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Loaded")
+            .field("nodes", &self.nodes.len())
+            .field("errors", &self.errors)
+            .finish()
+    }
+}
+
+// ----------------------------------------------------------------- entry
+
+/// Reads a workflow that may be embedded as a subgraph.
 ///
 /// Root conformance is *not* checked: section 4.6 makes it a property of the
 /// interface, not of the file, and a workflow that fails it is still a
 /// perfectly good subgraph.
-pub fn compile(workflow: &Workflow, registry: &NodeRegistry) -> Result<CompiledGraph, LoadError> {
+pub fn load(workflow: &Workflow, registry: &NodeRegistry) -> Result<Loaded, LoadError> {
+    load_inner(workflow, registry, Profile::Embeddable)
+}
+
+/// Reads a workflow that will be executed directly, adding section 4.6's root
+/// conformance profile to the errors reported.
+pub fn load_root(workflow: &Workflow, registry: &NodeRegistry) -> Result<Loaded, LoadError> {
+    load_inner(workflow, registry, Profile::Root)
+}
+
+/// [`load`] followed by [`Loaded::into_runnable`], with a fatal error rendered
+/// as the single-element list every other failure already is.
+pub fn compile(
+    workflow: &Workflow,
+    registry: &NodeRegistry,
+) -> Result<CompiledGraph, Vec<LoadError>> {
+    load(workflow, registry).map_err(|fatal| vec![fatal])?.into_runnable()
+}
+
+/// [`load_root`] followed by [`Loaded::into_runnable`].
+pub fn compile_root(
+    workflow: &Workflow,
+    registry: &NodeRegistry,
+) -> Result<CompiledGraph, Vec<LoadError>> {
+    load_root(workflow, registry).map_err(|fatal| vec![fatal])?.into_runnable()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Profile {
+    Embeddable,
+    Root,
+}
+
+fn load_inner(
+    workflow: &Workflow,
+    registry: &NodeRegistry,
+    profile: Profile,
+) -> Result<Loaded, LoadError> {
     if workflow.schema_version != sgraph_format::CURRENT_SCHEMA_VERSION {
         return Err(LoadError::SchemaVersion {
             found: workflow.schema_version,
@@ -267,73 +455,34 @@ pub fn compile(workflow: &Workflow, registry: &NodeRegistry) -> Result<CompiledG
         });
     }
 
-    let built = instantiate(workflow, registry)?;
-    let wiring = resolve_edges(workflow, &built)?;
-    let order = schedule(&built, &wiring)?;
-    check_stream_keys(&built)?;
+    let nodes = instantiate(workflow, registry)?;
 
-    Ok(assemble(built, wiring, &order))
-}
-
-/// Validates and schedules a workflow that will be executed directly.
-///
-/// Runs [`compile`] and then the root conformance profile (section 4.6),
-/// reporting the specific clause that failed.
-pub fn compile_root(
-    workflow: &Workflow,
-    registry: &NodeRegistry,
-) -> Result<CompiledGraph, LoadError> {
-    let graph = compile(workflow, registry)?;
-    check_root_conformance(workflow, &graph)?;
-    Ok(graph)
-}
-
-/// The root conformance profile of section 4.6, clause by clause.
-pub fn check_root_conformance(
-    workflow: &Workflow,
-    graph: &CompiledGraph,
-) -> Result<(), LoadError> {
-    if !workflow.inputs.is_empty() {
-        return Err(LoadError::RootHasInputs { count: workflow.inputs.len() });
+    let mut errors = Vec::new();
+    let wiring = resolve_edges(workflow, &nodes, &mut errors);
+    let order = schedule(&nodes, &wiring, &mut errors);
+    check_stream_keys(&nodes, &mut errors);
+    if profile == Profile::Root {
+        check_root_conformance(workflow, &nodes, &mut errors);
     }
 
-    let [output] = workflow.outputs.as_slice() else {
-        return Err(LoadError::RootOutputCount { count: workflow.outputs.len() });
-    };
-    if output.signal.kind != SignalKind::TokenSeq {
-        return Err(LoadError::RootOutputType {
-            name: output.name.clone(),
-            found: output.signal.kind,
-        });
-    }
-
-    let has_source = graph
-        .nodes
-        .iter()
-        .any(|compiled| compiled.node.declaration().role == NodeRole::LogitsSource);
-    if !has_source {
-        return Err(LoadError::RootHasNoSource);
-    }
-
-    Ok(())
+    debug_assert!(
+        !errors.iter().any(LoadError::is_fatal),
+        "a fatal error must return immediately rather than join the collected list"
+    );
+    Ok(Loaded { nodes, wiring, order, errors })
 }
 
 // ------------------------------------------------------------ instantiate
 
-/// One node, built, before edges are resolved or order is decided.
-struct Built {
-    id: String,
-    path: InstancePath,
-    stream_key: StreamKey,
-    node: Box<dyn Node>,
-}
-
-fn instantiate(workflow: &Workflow, registry: &NodeRegistry) -> Result<Vec<Built>, LoadError> {
-    let mut built: Vec<Built> = Vec::with_capacity(workflow.nodes.len());
-    let mut seen: HashMap<&str, ()> = HashMap::new();
+fn instantiate(
+    workflow: &Workflow,
+    registry: &NodeRegistry,
+) -> Result<Vec<LoadedNode>, LoadError> {
+    let mut built: Vec<LoadedNode> = Vec::with_capacity(workflow.nodes.len());
+    let mut seen: HashSet<&str> = HashSet::new();
 
     for instance in &workflow.nodes {
-        if seen.insert(instance.id.as_str(), ()).is_some() {
+        if !seen.insert(instance.id.as_str()) {
             return Err(LoadError::DuplicateNodeId { id: instance.id.clone() });
         }
 
@@ -355,7 +504,7 @@ fn instantiate(workflow: &Workflow, registry: &NodeRegistry) -> Result<Vec<Built
             .instantiate(&config)
             .map_err(|source| LoadError::Build { id: instance.id.clone(), source })?;
 
-        built.push(Built {
+        built.push(LoadedNode {
             id: instance.id.clone(),
             stream_key: StreamKey::unsalted(instance.identity()),
             path,
@@ -369,163 +518,201 @@ fn instantiate(workflow: &Workflow, registry: &NodeRegistry) -> Result<Vec<Built
 // ------------------------------------------------------------------ edges
 
 /// What an edge terminates at on the consuming node.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Sink {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+enum SinkKey {
     /// A declared input port, by index.
     Port(usize),
     /// A dynamic parameter, driven per evaluation (section 4.5).
     Param(&'static str),
 }
 
-/// Every edge, resolved to indices and checked.
+/// Every edge that resolved, keyed so a second edge into one sink is a
+/// collision rather than a silent overwrite.
+#[derive(Default)]
 struct Wiring {
-    /// Keyed by (consumer node index, sink), so a second edge into one sink is
-    /// a collision rather than a silent overwrite.
     into: BTreeMap<(usize, SinkKey), PortSource>,
     /// Outgoing edge count per (producer node index, output port).
     fan_out: BTreeMap<(usize, usize), usize>,
 }
 
-/// `Sink` ordered for use as a map key. `&'static str` orders by content, which
-/// is what we want for a stable diagnostic.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum SinkKey {
-    Port(usize),
-    Param(&'static str),
-}
-
-impl From<Sink> for SinkKey {
-    fn from(sink: Sink) -> Self {
-        match sink {
-            Sink::Port(index) => SinkKey::Port(index),
-            Sink::Param(name) => SinkKey::Param(name),
-        }
-    }
-}
-
-fn resolve_edges(workflow: &Workflow, built: &[Built]) -> Result<Wiring, LoadError> {
+fn resolve_edges(
+    workflow: &Workflow,
+    built: &[LoadedNode],
+    errors: &mut Vec<LoadError>,
+) -> Wiring {
     let index_of: HashMap<&str, usize> =
         built.iter().enumerate().map(|(index, b)| (b.id.as_str(), index)).collect();
 
-    let mut wiring = Wiring { into: BTreeMap::new(), fan_out: BTreeMap::new() };
+    let mut wiring = Wiring::default();
+    // Sinks an edge tried to reach. A port whose edge was rejected is not also
+    // reported as unconnected: the author's intent was plain, and the second
+    // message would only add noise to the first.
+    let mut attempted: HashSet<(usize, SinkKey)> = HashSet::new();
 
     for edge in &workflow.edges {
-        let from_index = *index_of
-            .get(edge.from.node.as_str())
-            .ok_or_else(|| LoadError::UnknownEdgeNode { id: edge.from.node.clone() })?;
-        let to_index = *index_of
-            .get(edge.to.node.as_str())
-            .ok_or_else(|| LoadError::UnknownEdgeNode { id: edge.to.node.clone() })?;
-
-        let producer = &built[from_index];
-        let consumer = &built[to_index];
-
-        let (out_port, out_spec) = find_output(producer, &edge.from.port)?;
-        let sink = find_sink(consumer, &edge.to.port)?;
-
         let from = format!("{}.{}", edge.from.node, edge.from.port);
         let to = format!("{}.{}", edge.to.node, edge.to.port);
 
-        match sink {
-            Sink::Port(in_port) => {
-                let in_spec = &consumer.node.ports().inputs()[in_port];
-                if out_spec.kind != in_spec.kind {
-                    return Err(LoadError::SignalTypeMismatch {
-                        from,
-                        to,
-                        produced: out_spec.kind,
-                        expected: in_spec.kind,
-                    });
-                }
-                // A producer that may emit several tokens cannot feed a port
-                // that means "the token". The reverse is fine: exactly one is
-                // a legal value wherever any number is accepted.
-                if in_spec.arity == Arity::ExactlyOne && out_spec.arity != Arity::ExactlyOne {
-                    return Err(LoadError::ArityMismatch { from, to });
-                }
+        // Both ends resolve independently, so one bad end does not hide a
+        // second problem at the other.
+        let sink = resolve_end(&index_of, built, &edge.to.node, |consumer| {
+            find_sink(consumer, &edge.to.port)
+        });
+        if let Ok((to_index, sink)) = sink {
+            attempted.insert((to_index, sink));
+        }
+        let source = resolve_end(&index_of, built, &edge.from.node, |producer| {
+            find_output(producer, &edge.from.port)
+        });
+
+        let (source, sink) = match (source, sink) {
+            (Ok(source), Ok(sink)) => (source, sink),
+            (source, sink) => {
+                errors.extend(source.err());
+                errors.extend(sink.err());
+                continue;
             }
-            Sink::Param(param) => {
-                if !matches!(out_spec.kind, SignalKind::Scalar | SignalKind::Bool) {
-                    return Err(LoadError::ParamNotDrivable {
-                        from,
-                        to,
-                        param: param.to_string(),
-                        produced: out_spec.kind,
-                    });
-                }
+        };
+
+        let (from_index, out_port) = source;
+        let (to_index, sink) = sink;
+        let out_spec = &built[from_index].node.ports().outputs()[out_port];
+
+        let compatible = match sink {
+            SinkKey::Port(in_port) => {
+                let in_spec = &built[to_index].node.ports().inputs()[in_port];
+                check_port_compatibility(&from, &to, out_spec, in_spec)
             }
+            SinkKey::Param(param) => check_param_drivable(&from, &to, param, out_spec),
+        };
+        if let Err(error) = compatible {
+            errors.push(error);
+            continue;
         }
 
-        let source = PortSource { node: from_index, port: out_port };
-        if wiring.into.insert((to_index, sink.into()), source).is_some() {
-            return Err(LoadError::PortDrivenTwice { target: to });
+        let resolved = PortSource { node: from_index, port: out_port };
+        if wiring.into.insert((to_index, sink), resolved).is_some() {
+            errors.push(LoadError::PortDrivenTwice { target: to });
+            continue;
         }
         *wiring.fan_out.entry((from_index, out_port)).or_insert(0) += 1;
     }
 
-    check_every_input_connected(built, &wiring)?;
-    check_dist_fan_out(built, &wiring)?;
-    Ok(wiring)
+    check_every_input_connected(built, &wiring, &attempted, errors);
+    check_dist_fan_out(built, &wiring, errors);
+    wiring
 }
 
-fn find_output<'a>(
-    producer: &'a Built,
-    port: &str,
-) -> Result<(usize, &'a crate::node::PortSpec), LoadError> {
+/// Resolves one end of an edge: the node it names, then the port on it.
+fn resolve_end<T>(
+    index_of: &HashMap<&str, usize>,
+    built: &[LoadedNode],
+    node_id: &str,
+    on_node: impl FnOnce(&LoadedNode) -> Result<T, LoadError>,
+) -> Result<(usize, T), LoadError> {
+    let index = *index_of
+        .get(node_id)
+        .ok_or_else(|| LoadError::UnknownEdgeNode { id: node_id.to_string() })?;
+    on_node(&built[index]).map(|resolved| (index, resolved))
+}
+
+fn check_port_compatibility(
+    from: &str,
+    to: &str,
+    out_spec: &PortSpec,
+    in_spec: &PortSpec,
+) -> Result<(), LoadError> {
+    if out_spec.kind != in_spec.kind {
+        return Err(LoadError::SignalTypeMismatch {
+            from: from.to_string(),
+            to: to.to_string(),
+            produced: out_spec.kind,
+            expected: in_spec.kind,
+        });
+    }
+    // A producer that may emit several tokens cannot feed a port that means
+    // "the token". The reverse is fine: exactly one is a legal value wherever
+    // any number is accepted.
+    if in_spec.arity == Arity::ExactlyOne && out_spec.arity != Arity::ExactlyOne {
+        return Err(LoadError::ArityMismatch { from: from.to_string(), to: to.to_string() });
+    }
+    Ok(())
+}
+
+fn check_param_drivable(
+    from: &str,
+    to: &str,
+    param: &'static str,
+    out_spec: &PortSpec,
+) -> Result<(), LoadError> {
+    if matches!(out_spec.kind, SignalKind::Scalar | SignalKind::Bool) {
+        Ok(())
+    } else {
+        Err(LoadError::ParamNotDrivable {
+            from: from.to_string(),
+            to: to.to_string(),
+            param: param.to_string(),
+            produced: out_spec.kind,
+        })
+    }
+}
+
+fn find_output(producer: &LoadedNode, port: &str) -> Result<usize, LoadError> {
     let ports = producer.node.ports();
-    ports
-        .outputs()
-        .iter()
-        .position(|spec| spec.name == port)
-        .map(|index| (index, &ports.outputs()[index]))
-        .ok_or_else(|| LoadError::UnknownOutputPort {
+    ports.outputs().iter().position(|spec| spec.name == port).ok_or_else(|| {
+        LoadError::UnknownOutputPort {
             id: producer.id.clone(),
             node_type: producer.node.declaration().type_name,
             port: port.to_string(),
             available: names(ports.outputs().iter().map(|spec| spec.name)),
-        })
+        }
+    })
 }
 
 /// Resolves an edge's destination, which is either an input port or a dynamic
 /// parameter. Ports are tried first, so a parameter sharing a port's name can
 /// never shadow it.
-fn find_sink(consumer: &Built, port: &str) -> Result<Sink, LoadError> {
+fn find_sink(consumer: &LoadedNode, port: &str) -> Result<SinkKey, LoadError> {
     let ports = consumer.node.ports();
     if let Some(index) = ports.inputs().iter().position(|spec| spec.name == port) {
-        return Ok(Sink::Port(index));
+        return Ok(SinkKey::Port(index));
     }
 
     let declaration = consumer.node.declaration();
     if let Some(spec) = declaration.param(port).filter(|spec| spec.ty.is_dynamic()) {
-        return Ok(Sink::Param(spec.name));
+        return Ok(SinkKey::Param(spec.name));
     }
 
-    let available = names(
-        ports
-            .inputs()
-            .iter()
-            .map(|spec| spec.name)
-            .chain(declaration.dynamic_params().map(|spec| spec.name)),
-    );
     Err(LoadError::UnknownInputPort {
         id: consumer.id.clone(),
         node_type: declaration.type_name,
         port: port.to_string(),
-        available,
+        available: names(
+            ports
+                .inputs()
+                .iter()
+                .map(|spec| spec.name)
+                .chain(declaration.dynamic_params().map(|spec| spec.name)),
+        ),
     })
 }
 
-fn check_every_input_connected(built: &[Built], wiring: &Wiring) -> Result<(), LoadError> {
+fn check_every_input_connected(
+    built: &[LoadedNode],
+    wiring: &Wiring,
+    attempted: &HashSet<(usize, SinkKey)>,
+    errors: &mut Vec<LoadError>,
+) {
     for (index, b) in built.iter().enumerate() {
         for (port, spec) in b.node.ports().inputs().iter().enumerate() {
-            if !wiring.into.contains_key(&(index, SinkKey::Port(port))) {
-                return Err(LoadError::PortNotConnected {
+            let key = (index, SinkKey::Port(port));
+            if !wiring.into.contains_key(&key) && !attempted.contains(&key) {
+                errors.push(LoadError::PortNotConnected {
                     target: format!("{}.{}", b.id, spec.name),
                 });
             }
         }
     }
-    Ok(())
 }
 
 /// Section 4.2: a `dist` may only fan out through an explicit `Split`.
@@ -533,17 +720,16 @@ fn check_every_input_connected(built: &[Built], wiring: &Wiring) -> Result<(), L
 /// The rule is justified in the PRD on UX grounds -- make the copy cost
 /// visible -- and it is also what makes pool liveness decidable, since every
 /// dist handle then has exactly one consumer.
-fn check_dist_fan_out(built: &[Built], wiring: &Wiring) -> Result<(), LoadError> {
+fn check_dist_fan_out(built: &[LoadedNode], wiring: &Wiring, errors: &mut Vec<LoadError>) {
     for (&(node, port), &consumers) in &wiring.fan_out {
         let spec = &built[node].node.ports().outputs()[port];
         if spec.kind == SignalKind::Dist && consumers > 1 {
-            return Err(LoadError::ImplicitDistFanOut {
+            errors.push(LoadError::ImplicitDistFanOut {
                 port: format!("{}.{}", built[node].id, spec.name),
                 consumers,
             });
         }
     }
-    Ok(())
 }
 
 fn names<'a>(iter: impl Iterator<Item = &'a str>) -> String {
@@ -553,39 +739,47 @@ fn names<'a>(iter: impl Iterator<Item = &'a str>) -> String {
 
 // --------------------------------------------------------------- schedule
 
-/// Topological order, or the cycle that prevents one.
-fn schedule(built: &[Built], wiring: &Wiring) -> Result<Vec<usize>, LoadError> {
+/// Topological order, or `None` plus one error per cycle found.
+fn schedule(
+    built: &[LoadedNode],
+    wiring: &Wiring,
+    errors: &mut Vec<LoadError>,
+) -> Option<Vec<usize>> {
     let mut graph: DiGraph<usize, ()> = DiGraph::new();
     let indices: Vec<PetIndex> = (0..built.len()).map(|index| graph.add_node(index)).collect();
     for (&(consumer, _), source) in &wiring.into {
         graph.add_edge(indices[source.node], indices[consumer], ());
     }
 
-    // Tarjan rather than toposort's own error, because a strongly connected
-    // component names every node in the loop. "There is a cycle at node X" is
-    // not enough to find it in a graph of any size.
+    // Tarjan rather than toposort's own error, for two reasons: a strongly
+    // connected component names every node in the loop, where "there is a cycle
+    // at node X" does not locate one in a graph of any size; and it finds every
+    // independent cycle in one pass rather than only the first.
+    let mut cyclic = false;
     for component in tarjan_scc(&graph) {
         let is_cycle = component.len() > 1
-            || component
-                .first()
-                .is_some_and(|&node| graph.find_edge(node, node).is_some());
+            || component.first().is_some_and(|&node| graph.find_edge(node, node).is_some());
         if is_cycle {
+            cyclic = true;
             let mut cycle: Vec<String> =
                 component.iter().map(|&node| built[graph[node]].id.clone()).collect();
             cycle.reverse();
             if let Some(first) = cycle.first().cloned() {
                 cycle.push(first);
             }
-            return Err(LoadError::Cycle { cycle });
+            errors.push(LoadError::Cycle { cycle });
         }
+    }
+    if cyclic {
+        return None;
     }
 
     let order = petgraph::algo::toposort(&graph, None)
         .expect("acyclicity was just established by the component walk above");
-    Ok(order.into_iter().map(|node| graph[node]).collect())
+    Some(order.into_iter().map(|node| graph[node]).collect())
 }
 
-// -------------------------------------------------------------- stream keys
+// ------------------------------------------------------------- stream keys
 
 /// Every stochastic node must draw from a distinct stream (section 4.6).
 ///
@@ -594,31 +788,67 @@ fn schedule(built: &[Built], wiring: &Wiring) -> Result<Vec<usize>, LoadError> {
 /// nodes minted with the same uid, or two nodes falling back to the same id.
 /// Gated on `is_stochastic`, so duplicating a deterministic subgraph raises
 /// nothing.
-fn check_stream_keys(built: &[Built]) -> Result<(), LoadError> {
+fn check_stream_keys(built: &[LoadedNode], errors: &mut Vec<LoadError>) {
     let mut seen: HashMap<&StreamKey, &str> = HashMap::new();
     for b in built.iter().filter(|b| b.node.declaration().contract.is_stochastic) {
+        // Every later collision is reported against the first claimant, so N
+        // copies give N-1 errors rather than one per pair.
         if let Some(first) = seen.insert(&b.stream_key, &b.id) {
-            return Err(LoadError::StreamKeyCollision {
+            errors.push(LoadError::StreamKeyCollision {
                 first: first.to_string(),
                 second: b.id.clone(),
             });
         }
     }
-    Ok(())
+}
+
+// -------------------------------------------------------- root conformance
+
+/// The root conformance profile of section 4.6, clause by clause.
+///
+/// Clauses are independent where they can be: a workflow may be told at once
+/// that it declares inputs *and* has no source. The output type is the one
+/// dependent case, since there is nothing to type-check unless there is exactly
+/// one output.
+fn check_root_conformance(
+    workflow: &Workflow,
+    built: &[LoadedNode],
+    errors: &mut Vec<LoadError>,
+) {
+    if !workflow.inputs.is_empty() {
+        errors.push(LoadError::RootHasInputs { count: workflow.inputs.len() });
+    }
+
+    match workflow.outputs.as_slice() {
+        [output] if output.signal.kind != SignalKind::TokenSeq => {
+            errors.push(LoadError::RootOutputType {
+                name: output.name.clone(),
+                found: output.signal.kind,
+            });
+        }
+        [_] => {}
+        outputs => errors.push(LoadError::RootOutputCount { count: outputs.len() }),
+    }
+
+    let has_source =
+        built.iter().any(|b| b.node.declaration().role == NodeRole::LogitsSource);
+    if !has_source {
+        errors.push(LoadError::RootHasNoSource);
+    }
 }
 
 // --------------------------------------------------------------- assemble
 
 /// Permutes into evaluation order and rewrites every index to match.
-fn assemble(built: Vec<Built>, wiring: Wiring, order: &[usize]) -> CompiledGraph {
+fn assemble(built: Vec<LoadedNode>, wiring: Wiring, order: &[usize]) -> CompiledGraph {
     let mut rank = vec![0usize; built.len()];
     for (position, &original) in order.iter().enumerate() {
         rank[original] = position;
     }
 
     // A placeholder is safe only because every input port is known to be
-    // connected by now; check_every_input_connected ran during edge
-    // resolution, so each of these is overwritten below.
+    // connected by now: an unconnected one is an error, and an errored load
+    // never reaches here.
     let placeholder = PortSource { node: 0, port: 0 };
     let mut inputs: Vec<Vec<PortSource>> =
         built.iter().map(|b| vec![placeholder; b.node.ports().inputs().len()]).collect();
@@ -665,17 +895,4 @@ fn assemble(built: Vec<Built>, wiring: Wiring, order: &[usize]) -> CompiledGraph
     );
 
     CompiledGraph { nodes }
-}
-
-/// Dynamic parameters not driven by an edge, for step 4's remaining binding
-/// work. Exposed here because the set is decided at load: a parameter either
-/// has an incoming edge or it does not, and that never changes per request.
-impl CompiledNode {
-    pub fn undriven_params(&self) -> impl Iterator<Item = &'static ParamType> {
-        self.node
-            .declaration()
-            .dynamic_params()
-            .filter(|spec| !self.param_sources.iter().any(|driven| driven.param == spec.name))
-            .map(|spec| &spec.ty)
-    }
 }
