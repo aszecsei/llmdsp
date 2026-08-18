@@ -1,0 +1,412 @@
+//! Workflow schema types (section 4.1).
+//!
+//! There is one format, not a separate subgraph format (D8). Every workflow
+//! declares `inputs`, `arguments`, and `outputs`; whether it can be executed
+//! directly is decided by the root conformance profile, not by its file type.
+//!
+//! Note that `inputs` and `arguments` are different things and both are needed
+//! (D8): a control-loop subgraph needs a `dist` in and out, which no
+//! request-time parameter can express.
+
+use std::collections::BTreeMap;
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+use crate::expr::Expr;
+
+// ------------------------------------------------------------------ signals
+
+/// The six edge types of section 4.2, statically checked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SignalKind {
+    /// Candidate set: `(token_id, logit, p)[]` plus `sorted`/`normalized` flags.
+    Dist,
+    /// Dense vector over vocabulary, `float[n_vocab]`.
+    Field,
+    /// Bitset over vocabulary. Distinct from `field` on representation grounds:
+    /// 16KB and one instruction per 64 tokens, against 512KB dense.
+    Mask,
+    /// Ordered token ids, length >= 0. Subsumes the single-token case.
+    TokenSeq,
+    /// One float per evaluation.
+    Scalar,
+    /// One boolean per evaluation.
+    Bool,
+}
+
+impl SignalKind {
+    /// Whether a vocabulary fingerprint is meaningful for this type. Reserved
+    /// for v2 multi-model work and unenforced in v1, where a single model makes
+    /// it trivially uniform.
+    pub fn is_vocab_scoped(self) -> bool {
+        matches!(self, SignalKind::Dist | SignalKind::Field | SignalKind::Mask)
+    }
+
+    /// Whether ports of this type declare an arity expectation.
+    pub fn has_arity(self) -> bool {
+        matches!(self, SignalKind::TokenSeq)
+    }
+}
+
+/// Arity expectation on a `token_seq` port, checked at load so the Canvas can
+/// reject wiring a multi-token proposal into a node that means "the token".
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Arity {
+    ExactlyOne,
+    #[default]
+    Any,
+}
+
+/// A signal type with its reserved type parameter.
+///
+/// The `vocab` slot is written into the schema now and left unenforced in v1
+/// (section 4.2). Reserving it means multi-model mixing turns a fingerprint
+/// mismatch into a load-time type error in v2 rather than a format break.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SignalSpec {
+    #[serde(rename = "type")]
+    pub kind: SignalKind,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vocab: Option<String>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arity: Option<Arity>,
+}
+
+impl SignalSpec {
+    pub fn new(kind: SignalKind) -> Self {
+        Self { kind, vocab: None, arity: None }
+    }
+}
+
+// -------------------------------------------------------------------- ports
+
+/// A signal port on the workflow's own interface. Subgraph `inputs` become
+/// ports on the collapsed node; root workflows declare none.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PortDecl {
+    pub name: String,
+
+    #[serde(flatten)]
+    pub signal: SignalSpec,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
+// ---------------------------------------------------------------- arguments
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ArgType {
+    Float,
+    Int,
+    Bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum ArgValue {
+    Bool(bool),
+    Int(i64),
+    Float(f64),
+}
+
+impl ArgValue {
+    /// Every argument value is representable as an f64 for expression
+    /// evaluation; the declared `ArgType` governs validation, not storage.
+    pub fn as_f64(self) -> f64 {
+        match self {
+            ArgValue::Bool(b) => {
+                if b {
+                    1.0
+                } else {
+                    0.0
+                }
+            }
+            ArgValue::Int(i) => i as f64,
+            ArgValue::Float(f) => f,
+        }
+    }
+}
+
+/// A derived argument's expression, kept alongside its source text.
+///
+/// The source is what round-trips through serialization and therefore what the
+/// content hash covers; the AST is parsed once at deserialization so a
+/// malformed expression is a load error rather than a request-time surprise.
+#[derive(Debug, Clone, PartialEq, JsonSchema)]
+#[schemars(with = "String")]
+pub struct DerivedExpr {
+    source: String,
+    ast: Expr,
+}
+
+impl DerivedExpr {
+    pub fn parse(source: impl Into<String>) -> crate::ExprResult<Self> {
+        let source = source.into();
+        let ast = Expr::parse(&source)?;
+        Ok(Self { source, ast })
+    }
+
+    pub fn source(&self) -> &str {
+        &self.source
+    }
+
+    pub fn ast(&self) -> &Expr {
+        &self.ast
+    }
+}
+
+impl Serialize for DerivedExpr {
+    fn serialize<S: Serializer>(&self, ser: S) -> Result<S::Ok, S::Error> {
+        ser.serialize_str(&self.source)
+    }
+}
+
+impl<'de> Deserialize<'de> for DerivedExpr {
+    fn deserialize<D: Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+        let source = String::deserialize(de)?;
+        DerivedExpr::parse(source).map_err(serde::de::Error::custom)
+    }
+}
+
+/// An inclusive validation range. Participates in the static containment check
+/// across subgraph boundaries (section 4.6): binding a 0-4 argument into a
+/// child declaring 0-2 fails at load, not at the request that exceeds it.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Range {
+    pub min: f64,
+    pub max: f64,
+}
+
+impl Range {
+    pub fn contains(&self, value: f64) -> bool {
+        value >= self.min && value <= self.max
+    }
+
+    /// Whether `self` fits entirely inside `outer`.
+    pub fn is_contained_by(&self, outer: &Range) -> bool {
+        self.min >= outer.min && self.max <= outer.max
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ArgumentDecl {
+    pub name: String,
+
+    #[serde(rename = "type")]
+    pub ty: ArgType,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default: Option<ArgValue>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub range: Option<Range>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+
+    /// An expression over other arguments, evaluated once at request time.
+    /// Mutually exclusive with `default` in practice; validation enforces it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub derived: Option<DerivedExpr>,
+}
+
+// ----------------------------------------------------------------- bindings
+
+/// How a node parameter gets its value (section 4.5).
+///
+/// A third resolution mode exists but is not representable here: a connected
+/// `scalar`/`bool` edge drives the parameter per evaluation. That is expressed
+/// as an edge rather than a binding, and it *overrides* whatever appears here.
+/// Precedence is signal > argument > literal, which is why the Canvas shows the
+/// resolution mode on the node face.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum Binding {
+    /// `{ "$arg": "temperature" }`
+    Argument {
+        #[serde(rename = "$arg")]
+        arg: String,
+    },
+    /// `{ "value": 0.8 }`
+    Literal { value: ArgValue },
+}
+
+// -------------------------------------------------------------------- nodes
+
+pub type NodeId = String;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum NodeBody {
+    /// A node from the runtime's registry, e.g. `Temperature`.
+    Type {
+        #[serde(rename = "type")]
+        node_type: String,
+    },
+    /// An embedded child workflow. The reference pins the child's content hash
+    /// (section 4.6); a mismatch at load is an error, which is what stops
+    /// nested hashes drifting silently.
+    Subgraph { subgraph: ContentHash },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct NodeInstance {
+    pub id: NodeId,
+
+    #[serde(flatten)]
+    pub body: NodeBody,
+
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub params: BTreeMap<String, Binding>,
+}
+
+// -------------------------------------------------------------------- edges
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
+pub struct PortRef {
+    pub node: NodeId,
+    pub port: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
+pub struct Edge {
+    pub from: PortRef,
+    pub to: PortRef,
+}
+
+// ------------------------------------------------- constraints and limits
+
+/// Model requirements. Participate in load-time validation and are **not**
+/// runtime-overridable (D12), since the executor sizes the scratch pool and
+/// rejects incompatible models against them.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+pub struct Constraints {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vocab_fingerprint: Option<String>,
+
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub capabilities: Vec<String>,
+
+    /// Statically declared lookahead depth. Scratch sequences preallocate to
+    /// this, which is what makes cost knowable before the first forward pass.
+    #[serde(default)]
+    pub max_lookahead: u32,
+}
+
+/// Execution policy. Declared by the workflow so the artifact is
+/// self-describing, and overridable per-request at the API (D12). Included in
+/// the content hash (D15), so two workflows differing only in stall tolerance
+/// are distinct artifacts.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Limits {
+    /// A zero-length commit is legal (D11) but does not advance the sequence.
+    /// This bounds how many may occur consecutively before the request fails
+    /// with a stall error.
+    ///
+    /// PROVISIONAL. Section 12 item 1 requires this default be calibrated
+    /// against a real stalling graph from the M0 corpus and the basis
+    /// documented. Step 10.3's stall test is where that number comes from; this
+    /// value is a placeholder chosen to be obviously finite, not a result.
+    pub max_consecutive_empty_commits: u32,
+
+    /// Ring-buffer depth for probe recording, bounding the scrubbing memory
+    /// risk on long generations.
+    pub probe_recording_depth: u32,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_cost_per_request: Option<f64>,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            max_consecutive_empty_commits: 8,
+            probe_recording_depth: 1024,
+            max_cost_per_request: None,
+        }
+    }
+}
+
+// ----------------------------------------------------------------- metadata
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+pub struct Metadata {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
+
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+}
+
+// ----------------------------------------------------------------- workflow
+
+pub const CURRENT_SCHEMA_VERSION: u32 = 1;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Workflow {
+    pub schema_version: u32,
+
+    #[serde(default)]
+    pub metadata: Metadata,
+
+    /// Empty for root workflows, which obtain distributions from `Logits`
+    /// sources bound to contexts rather than from a caller.
+    #[serde(default)]
+    pub inputs: Vec<PortDecl>,
+
+    #[serde(default)]
+    pub arguments: Vec<ArgumentDecl>,
+
+    #[serde(default)]
+    pub outputs: Vec<PortDecl>,
+
+    #[serde(default)]
+    pub nodes: Vec<NodeInstance>,
+
+    #[serde(default)]
+    pub edges: Vec<Edge>,
+
+    #[serde(default)]
+    pub constraints: Constraints,
+
+    #[serde(default)]
+    pub limits: Limits,
+}
+
+impl Workflow {
+    pub fn find_node(&self, id: &str) -> Option<&NodeInstance> {
+        self.nodes.iter().find(|n| n.id == id)
+    }
+
+    pub fn find_argument(&self, name: &str) -> Option<&ArgumentDecl> {
+        self.arguments.iter().find(|a| a.name == name)
+    }
+
+    /// Content hashes of every subgraph this workflow embeds directly.
+    pub fn subgraph_refs(&self) -> Vec<&ContentHash> {
+        self.nodes
+            .iter()
+            .filter_map(|n| match &n.body {
+                NodeBody::Subgraph { subgraph } => Some(subgraph),
+                NodeBody::Type { .. } => None,
+            })
+            .collect()
+    }
+}
+
+// ------------------------------------------------------------ content hash
+
+pub use crate::hash::ContentHash;
