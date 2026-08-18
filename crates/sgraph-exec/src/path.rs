@@ -16,7 +16,7 @@ use std::fmt;
 /// Separates instance path segments. Reserved: no node id may contain it.
 pub const SEPARATOR: char = '/';
 
-#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+#[derive(Debug, Clone, thiserror::Error, PartialEq, Eq)]
 pub enum PathError {
     #[error("node id is empty; every node needs an id to key its state and RNG stream on")]
     EmptySegment,

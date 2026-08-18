@@ -36,7 +36,7 @@ use sgraph_format::{Identity, Uid};
 
 /// The complete input to [`StreamRng::derive`](crate::rng::StreamRng::derive),
 /// built once per node at load.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct StreamKey {
     salts: Vec<Uid>,
     identity: String,

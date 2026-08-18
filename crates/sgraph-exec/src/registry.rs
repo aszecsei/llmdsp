@@ -143,9 +143,19 @@ impl NodeRegistry {
     }
 
     pub fn get(&self, type_name: &str) -> Result<&'static NodeDeclaration, BuildError> {
-        self.declarations.get(type_name).copied().ok_or_else(|| BuildError::UnknownNodeType {
-            type_name: type_name.to_string(),
-            known: self.type_names().collect::<Vec<_>>().join(", "),
+        self.declarations.get(type_name).copied().ok_or_else(|| {
+            let known: Vec<&str> = self.type_names().collect();
+            BuildError::UnknownNodeType {
+                type_name: type_name.to_string(),
+                // An empty registry would otherwise render as "provides: "
+                // with nothing after it, which reads as a truncated message
+                // rather than as the actual situation.
+                known: if known.is_empty() {
+                    "(nothing; no node types are registered)".to_string()
+                } else {
+                    known.join(", ")
+                },
+            }
         })
     }
 

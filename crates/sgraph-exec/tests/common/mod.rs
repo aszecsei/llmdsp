@@ -19,8 +19,8 @@
 use rand::RngCore;
 use sgraph_exec::{
     Contract, CostClass, EvalCtx, EvalError, Node, NodeConfig, NodeCtx, NodeDeclaration,
-    NodeRegistry, NodeState, Outputs, ParamSpec, ParamType, PortSpec, Ports, Signal, SignalPool,
-    TokenId,
+    NodeRegistry, NodeRole, NodeState, Outputs, ParamSpec, ParamType, PortSpec, Ports, Signal,
+    SignalPool, TokenId,
 };
 use sgraph_format::{Range, SignalKind};
 
@@ -31,7 +31,12 @@ pub fn registry() -> NodeRegistry {
         .register(&COUNTER)
         .register(&SCALE)
         .register(&ROLL)
-        .register(&REQUIRE_NON_EMPTY);
+        .register(&REQUIRE_NON_EMPTY)
+        .register(&LOGITS)
+        .register(&SAMPLE)
+        .register(&OUTPUT)
+        .register(&MULTI_TOKEN)
+        .register(&ACCEPT_ONE);
     registry
 }
 
@@ -58,6 +63,7 @@ impl CounterState {
 pub static COUNTER: NodeDeclaration = NodeDeclaration {
     type_name: "TestCounter",
     summary: "Emits how many tokens have been committed since reset.",
+    role: NodeRole::Ordinary,
     contract: Contract {
         requires_sorted: false,
         preserves_normalization: false,
@@ -115,6 +121,7 @@ impl Node for Counter {
 pub static SCALE: NodeDeclaration = NodeDeclaration {
     type_name: "TestScale",
     summary: "Multiplies every candidate logit by a factor.",
+    role: NodeRole::Ordinary,
     contract: Contract::PURE,
     cost_class: CostClass::Free,
     params: &[ParamSpec {
@@ -165,6 +172,7 @@ impl Node for Scale {
 pub static ROLL: NodeDeclaration = NodeDeclaration {
     type_name: "TestRoll",
     summary: "Draws one number from this instance's RNG stream.",
+    role: NodeRole::Ordinary,
     contract: Contract { is_stochastic: true, ..Contract::PURE },
     cost_class: CostClass::Free,
     params: &[],
@@ -210,6 +218,7 @@ enum OnEmpty {
 pub static REQUIRE_NON_EMPTY: NodeDeclaration = NodeDeclaration {
     type_name: "TestRequireNonEmpty",
     summary: "Passes a dist through, optionally failing when it is empty.",
+    role: NodeRole::Ordinary,
     contract: Contract::PURE,
     cost_class: CostClass::Free,
     params: &[ParamSpec {
@@ -270,6 +279,7 @@ impl Node for RequireNonEmpty {
 pub static SILENT: NodeDeclaration = NodeDeclaration {
     type_name: "TestSilent",
     summary: "Declares an output port and never writes it.",
+    role: NodeRole::Ordinary,
     contract: Contract::PURE,
     cost_class: CostClass::Free,
     params: &[],
@@ -303,6 +313,7 @@ impl Node for Silent {
 pub static SNEAKY_ROLL: NodeDeclaration = NodeDeclaration {
     type_name: "TestSneakyRoll",
     summary: "Draws randomness its contract does not declare.",
+    role: NodeRole::Ordinary,
     contract: Contract::PURE,
     cost_class: CostClass::Free,
     params: &[],
@@ -337,6 +348,7 @@ impl Node for SneakyRoll {
 pub static MISTYPED: NodeDeclaration = NodeDeclaration {
     type_name: "TestMistyped",
     summary: "Emits the wrong signal type on its declared port.",
+    role: NodeRole::Ordinary,
     contract: Contract::PURE,
     cost_class: CostClass::Free,
     params: &[],
@@ -382,4 +394,204 @@ pub fn build(
 /// shape a plain hand-written workflow produces.
 pub fn key_by_id(id: &str) -> sgraph_exec::StreamKey {
     sgraph_exec::StreamKey::unsalted(sgraph_format::Identity::Named(id))
+}
+
+// ------------------------------------------------------- structural roles
+//
+// Root conformance (section 4.6) is stated in terms of Logits sources and
+// Output sinks. The validator matches on NodeRole rather than on type names,
+// so these three stand in for the real palette without it existing yet.
+
+pub static LOGITS: NodeDeclaration = NodeDeclaration {
+    type_name: "TestLogits",
+    summary: "Stands in for a forward pass on a bound context.",
+    role: NodeRole::LogitsSource,
+    contract: Contract::PURE,
+    cost_class: CostClass::Decode,
+    params: &[],
+    factory: |_| Ok(Box::new(Logits)),
+};
+
+static LOGITS_PORTS: Ports =
+    Ports::fixed(&[], &[PortSpec::new("dist", SignalKind::Dist, "The model's distribution.")]);
+
+struct Logits;
+
+impl Node for Logits {
+    fn declaration(&self) -> &'static NodeDeclaration {
+        &LOGITS
+    }
+
+    fn ports(&self) -> &Ports {
+        &LOGITS_PORTS
+    }
+
+    fn apply(
+        &self,
+        _ctx: &mut EvalCtx<'_>,
+        pool: &mut SignalPool,
+        _inputs: &[Signal],
+        outputs: &mut Outputs<'_>,
+    ) -> Result<(), EvalError> {
+        outputs.emit(Signal::Dist(pool.alloc_dist()));
+        Ok(())
+    }
+}
+
+/// `dist -> token_seq` of length one. Stochastic, so it also exercises the
+/// stream-key uniqueness check.
+pub static SAMPLE: NodeDeclaration = NodeDeclaration {
+    type_name: "TestSample",
+    summary: "Draws one token from a distribution.",
+    role: NodeRole::Ordinary,
+    contract: Contract { is_stochastic: true, ..Contract::PURE },
+    cost_class: CostClass::Free,
+    params: &[],
+    factory: |_| Ok(Box::new(Sample)),
+};
+
+static SAMPLE_PORTS: Ports = Ports::fixed(
+    &[PortSpec::new("dist", SignalKind::Dist, "Candidates to draw from.")],
+    &[PortSpec::exactly_one("token", "The drawn token.")],
+);
+
+struct Sample;
+
+impl Node for Sample {
+    fn declaration(&self) -> &'static NodeDeclaration {
+        &SAMPLE
+    }
+
+    fn ports(&self) -> &Ports {
+        &SAMPLE_PORTS
+    }
+
+    fn apply(
+        &self,
+        ctx: &mut EvalCtx<'_>,
+        pool: &mut SignalPool,
+        inputs: &[Signal],
+        outputs: &mut Outputs<'_>,
+    ) -> Result<(), EvalError> {
+        let token = ctx.rng().next_u32() as TokenId;
+        pool.release(inputs[0]);
+        outputs.emit(Signal::TokenSeq(pool.alloc_token_seq_from(&[token])));
+        Ok(())
+    }
+}
+
+pub static OUTPUT: NodeDeclaration = NodeDeclaration {
+    type_name: "TestOutput",
+    summary: "Binds a signal to the workflow's declared output.",
+    role: NodeRole::Output,
+    contract: Contract::PURE,
+    cost_class: CostClass::Free,
+    params: &[],
+    factory: |_| Ok(Box::new(Output)),
+};
+
+static OUTPUT_PORTS: Ports = Ports::fixed(
+    &[PortSpec::new("in", SignalKind::TokenSeq, "What the executor commits.")],
+    &[],
+);
+
+struct Output;
+
+impl Node for Output {
+    fn declaration(&self) -> &'static NodeDeclaration {
+        &OUTPUT
+    }
+
+    fn ports(&self) -> &Ports {
+        &OUTPUT_PORTS
+    }
+
+    fn apply(
+        &self,
+        _ctx: &mut EvalCtx<'_>,
+        _pool: &mut SignalPool,
+        _inputs: &[Signal],
+        _outputs: &mut Outputs<'_>,
+    ) -> Result<(), EvalError> {
+        Ok(())
+    }
+}
+
+/// Emits a proposal of unbounded length -- section 9's synthetic multi-token
+/// source, in the smallest form the arity check needs.
+pub static MULTI_TOKEN: NodeDeclaration = NodeDeclaration {
+    type_name: "TestMultiToken",
+    summary: "Proposes several tokens at once.",
+    role: NodeRole::Ordinary,
+    contract: Contract::PURE,
+    cost_class: CostClass::Free,
+    params: &[],
+    factory: |_| Ok(Box::new(MultiToken)),
+};
+
+static MULTI_TOKEN_PORTS: Ports =
+    Ports::fixed(&[], &[PortSpec::new("tokens", SignalKind::TokenSeq, "The proposal.")]);
+
+struct MultiToken;
+
+impl Node for MultiToken {
+    fn declaration(&self) -> &'static NodeDeclaration {
+        &MULTI_TOKEN
+    }
+
+    fn ports(&self) -> &Ports {
+        &MULTI_TOKEN_PORTS
+    }
+
+    fn apply(
+        &self,
+        _ctx: &mut EvalCtx<'_>,
+        pool: &mut SignalPool,
+        _inputs: &[Signal],
+        outputs: &mut Outputs<'_>,
+    ) -> Result<(), EvalError> {
+        outputs.emit(Signal::TokenSeq(pool.alloc_token_seq_from(&[1, 2, 3])));
+        Ok(())
+    }
+}
+
+/// Means "the token", so its input declares `exactly_one`.
+pub static ACCEPT_ONE: NodeDeclaration = NodeDeclaration {
+    type_name: "TestAcceptOne",
+    summary: "Reads a single token.",
+    role: NodeRole::Ordinary,
+    contract: Contract::PURE,
+    cost_class: CostClass::Free,
+    params: &[],
+    factory: |_| Ok(Box::new(AcceptOne)),
+};
+
+static ACCEPT_ONE_PORTS: Ports = Ports::fixed(
+    &[PortSpec::exactly_one("token", "Exactly one token.")],
+    &[PortSpec::new("id", SignalKind::Scalar, "That token's id.")],
+);
+
+struct AcceptOne;
+
+impl Node for AcceptOne {
+    fn declaration(&self) -> &'static NodeDeclaration {
+        &ACCEPT_ONE
+    }
+
+    fn ports(&self) -> &Ports {
+        &ACCEPT_ONE_PORTS
+    }
+
+    fn apply(
+        &self,
+        _ctx: &mut EvalCtx<'_>,
+        pool: &mut SignalPool,
+        inputs: &[Signal],
+        outputs: &mut Outputs<'_>,
+    ) -> Result<(), EvalError> {
+        let tokens = pool.token_seq(inputs[0].expect_token_seq());
+        let id = tokens.first().copied().unwrap_or_default();
+        outputs.emit(Signal::Scalar(id as f32));
+        Ok(())
+    }
 }

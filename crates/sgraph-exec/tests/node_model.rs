@@ -58,6 +58,7 @@ fn a_default_outside_its_own_range_is_caught_at_registration() {
     static BAD: sgraph_exec::NodeDeclaration = sgraph_exec::NodeDeclaration {
         type_name: "TestBadDefault",
         summary: "",
+        role: sgraph_exec::NodeRole::Ordinary,
         contract: Contract::PURE,
         cost_class: CostClass::Free,
         params: &[ParamSpec {

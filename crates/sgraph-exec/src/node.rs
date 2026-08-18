@@ -195,6 +195,31 @@ fn check_port_names(type_name: &str, direction: &str, ports: &[PortSpec]) {
     }
 }
 
+/// What a node type means to *load-time validation*, as opposed to what it
+/// computes (section 4.6).
+///
+/// Most nodes are [`Ordinary`](NodeRole::Ordinary) and the validator treats
+/// them uniformly. Three are structural: root conformance is stated in terms of
+/// them, and a validator that matched on type names instead would be a set of
+/// magic strings that no test node could ever stand in for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NodeRole {
+    Ordinary,
+
+    /// Obtains a distribution from a bound context. Root conformance requires
+    /// at least one.
+    LogitsSource,
+
+    /// Surfaces a declared workflow input as a signal. Absent from root
+    /// workflows, which declare no inputs.
+    Input,
+
+    /// Binds an internal signal to a declared workflow output. One per entry in
+    /// `outputs`; in a root-conforming workflow the single one carries the
+    /// `token_seq` the executor commits.
+    Output,
+}
+
 // ------------------------------------------------------------- declaration
 
 /// Builds a node instance from its resolved structural configuration.
@@ -206,6 +231,7 @@ pub struct NodeDeclaration {
     /// As written in a workflow's `type` field, e.g. `"Temperature"`.
     pub type_name: &'static str,
     pub summary: &'static str,
+    pub role: NodeRole,
     pub contract: Contract,
     pub cost_class: CostClass,
     pub params: &'static [ParamSpec],
@@ -218,6 +244,7 @@ impl fmt::Debug for NodeDeclaration {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("NodeDeclaration")
             .field("type_name", &self.type_name)
+            .field("role", &self.role)
             .field("contract", &self.contract)
             .field("cost_class", &self.cost_class)
             .field("params", &self.params)

@@ -2,6 +2,7 @@
 //! Deliberately does not depend on sgraph-llama; it defines the Backend trait
 //! that sgraph-llama implements, so the test suite can run on a FakeBackend.
 
+pub mod graph;
 pub mod node;
 pub mod params;
 pub mod path;
@@ -12,9 +13,13 @@ pub mod signal;
 pub mod state;
 pub mod stream_key;
 
+pub use graph::{
+    CompiledGraph, CompiledNode, LoadError, ParamSource, PortSource, check_root_conformance, compile,
+    compile_root,
+};
 pub use node::{
-    Contract, CostClass, EvalCtx, EvalError, Node, NodeCtx, NodeDeclaration, NodeFactory, Outputs,
-    PortSpec, Ports,
+    Contract, CostClass, EvalCtx, EvalError, Node, NodeCtx, NodeDeclaration, NodeFactory, NodeRole,
+    Outputs, PortSpec, Ports,
 };
 pub use params::{ParamError, ParamSpec, ParamType, ParamValue, ParamValues};
 pub use path::{InstancePath, PathError};

@@ -813,6 +813,7 @@ dependencies = [
  "proptest",
  "rand",
  "rand_chacha",
+ "serde_json",
  "sgraph-format",
  "sha2",
  "thiserror",
