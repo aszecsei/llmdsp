@@ -1,0 +1,523 @@
+//! The node model (section 4.3).
+//!
+//! A node declares ports, parameters, a contract, and a cost class, and
+//! implements two lifecycle hooks: `apply` per evaluation, and `accept` per
+//! committed token. Everything else section 4.3 lists as a hook -- `reset`,
+//! `checkpoint`, `restore` -- is handled uniformly by the executor over
+//! [`NodeState`], for the reasons in that module's docs.
+//!
+//! # Nodes are immutable
+//!
+//! `apply` takes `&self`. All mutable state reaches the node through
+//! [`NodeCtx`], which addresses a slot in the request's state table. A node
+//! instance is therefore shareable across requests and has nowhere to hide
+//! per-request state -- section 6.5's rule enforced by the signature rather than
+//! by review.
+//!
+//! # Departure from the plan sketch
+//!
+//! The plan put `contract()` and `cost_class()` on the trait. They live on
+//! [`NodeDeclaration`] instead, as static per-type data. Two reasons: the Canvas
+//! needs both before any instance exists, to draw a palette and estimate cost;
+//! and one source of truth beats an accessor that could disagree with the
+//! registry. Ports stay per-instance, because a variable fan-out node like
+//! `Split` decides its out-degree from a construction parameter.
+
+use std::any::Any;
+use std::borrow::Cow;
+use std::fmt;
+use std::ops::{Deref, DerefMut};
+
+use sgraph_format::{Arity, Range, SignalKind};
+
+use crate::params::{ParamError, ParamSpec, ParamType, ParamValue, ParamValues};
+use crate::path::InstancePath;
+use crate::pool::SignalPool;
+use crate::registry::{BuildError, NodeConfig};
+use crate::rng::StreamRng;
+use crate::signal::{Signal, TokenId};
+use crate::state::NodeState;
+
+// ---------------------------------------------------------------- contract
+
+/// What the scheduler needs to know about a node without running it
+/// (section 4.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Contract {
+    /// The node reads candidates in descending-logit order. The executor
+    /// inserts a sort where this demands one and elides it where a predecessor
+    /// already established the invariant (section 6.5).
+    pub requires_sorted: bool,
+
+    /// After this node runs, `p` still sums to 1 across the candidate set --
+    /// so a downstream node that needs normalization does not force a second
+    /// pass.
+    pub preserves_normalization: bool,
+
+    /// The node keeps state between evaluations, so it participates in
+    /// checkpoint, restore, and reset. Cross-checked against `init_state` when
+    /// the node is registered in a request.
+    pub is_stateful: bool,
+}
+
+impl Contract {
+    /// Pointwise, order-independent, stateless: the common case.
+    pub const PURE: Self =
+        Self { requires_sorted: false, preserves_normalization: false, is_stateful: false };
+}
+
+/// What a node costs, in the units section 5.1's meter reports.
+///
+/// Ordered by asymptotic weight at a large vocabulary: pointwise work, then a
+/// full candidate-array copy, then a comparison sort, then a forward pass. The
+/// ordering is what lets the scheduler take a max over a subgraph; turning these
+/// into the scalar that `limits.max_cost_per_request` compares against is step
+/// 4's problem and needs measurement, not a guessed weight table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum CostClass {
+    /// Pointwise over the candidate set. No allocation.
+    Free,
+    /// Allocates and fills a candidate set. Every one of these is a `Split`
+    /// (section 4.2), which is why the fan-out is explicit in the graph.
+    Copy,
+    /// Orders the candidate set. Partial where a downstream `min_keep` bounds
+    /// it (section 6.5).
+    Sort,
+    /// Triggers a forward pass on a scratch sequence (section 4.4).
+    Decode,
+}
+
+// ------------------------------------------------------------------- ports
+
+/// One typed port on a node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PortSpec {
+    pub name: &'static str,
+    pub kind: SignalKind,
+    /// Meaningful only for `token_seq` (section 4.2). Checked at load, so the
+    /// Canvas can refuse to wire a multi-token proposal into a node that means
+    /// "the token".
+    pub arity: Arity,
+    pub description: &'static str,
+}
+
+impl PortSpec {
+    pub const fn new(name: &'static str, kind: SignalKind, description: &'static str) -> Self {
+        Self { name, kind, arity: Arity::Any, description }
+    }
+
+    pub const fn exactly_one(name: &'static str, description: &'static str) -> Self {
+        Self { name, kind: SignalKind::TokenSeq, arity: Arity::ExactlyOne, description }
+    }
+}
+
+/// A node instance's ports.
+///
+/// `Cow` because most nodes have a fixed, `'static` port list, while a fan-out
+/// node's out-degree comes from a construction parameter and has to be built.
+/// The common case still costs no allocation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ports {
+    inputs: Cow<'static, [PortSpec]>,
+    outputs: Cow<'static, [PortSpec]>,
+}
+
+impl Ports {
+    pub const fn fixed(inputs: &'static [PortSpec], outputs: &'static [PortSpec]) -> Self {
+        Self { inputs: Cow::Borrowed(inputs), outputs: Cow::Borrowed(outputs) }
+    }
+
+    pub fn new(
+        inputs: impl Into<Cow<'static, [PortSpec]>>,
+        outputs: impl Into<Cow<'static, [PortSpec]>>,
+    ) -> Self {
+        Self { inputs: inputs.into(), outputs: outputs.into() }
+    }
+
+    pub fn inputs(&self) -> &[PortSpec] {
+        &self.inputs
+    }
+
+    pub fn outputs(&self) -> &[PortSpec] {
+        &self.outputs
+    }
+
+    pub fn input(&self, name: &str) -> Option<&PortSpec> {
+        self.inputs.iter().find(|port| port.name == name)
+    }
+
+    pub fn output(&self, name: &str) -> Option<&PortSpec> {
+        self.outputs.iter().find(|port| port.name == name)
+    }
+
+    /// Internal consistency of a node's own port list.
+    ///
+    /// Panics rather than erroring: these are assertions about code we wrote,
+    /// discovered when a node type is registered or instantiated, not anything
+    /// a workflow author can provoke.
+    #[track_caller]
+    pub fn validate(&self, type_name: &str) {
+        check_port_names(type_name, "input", &self.inputs);
+        check_port_names(type_name, "output", &self.outputs);
+    }
+}
+
+#[track_caller]
+fn check_port_names(type_name: &str, direction: &str, ports: &[PortSpec]) {
+    for (index, port) in ports.iter().enumerate() {
+        assert!(!port.name.is_empty(), "node type {type_name} has an unnamed {direction} port");
+        assert!(
+            port.arity == Arity::Any || port.kind.has_arity(),
+            "node type {type_name} declares an arity on {direction} port {:?}, which is a {:?}; \
+             only token_seq ports carry one",
+            port.name,
+            port.kind
+        );
+        assert!(
+            !ports[..index].iter().any(|earlier| earlier.name == port.name),
+            "node type {type_name} declares two {direction} ports named {:?}",
+            port.name
+        );
+    }
+}
+
+// ------------------------------------------------------------- declaration
+
+/// Builds a node instance from its resolved structural configuration.
+pub type NodeFactory = fn(&NodeConfig<'_>) -> Result<Box<dyn Node>, BuildError>;
+
+/// Everything static about a node *type*: what the registry holds and what the
+/// Canvas draws from.
+pub struct NodeDeclaration {
+    /// As written in a workflow's `type` field, e.g. `"Temperature"`.
+    pub type_name: &'static str,
+    pub summary: &'static str,
+    pub contract: Contract,
+    pub cost_class: CostClass,
+    pub params: &'static [ParamSpec],
+    pub factory: NodeFactory,
+}
+
+/// Omits the factory pointer, which prints as an address and tells a reader
+/// nothing a failing assertion needs.
+impl fmt::Debug for NodeDeclaration {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("NodeDeclaration")
+            .field("type_name", &self.type_name)
+            .field("contract", &self.contract)
+            .field("cost_class", &self.cost_class)
+            .field("params", &self.params)
+            .finish_non_exhaustive()
+    }
+}
+
+impl NodeDeclaration {
+    pub fn param(&self, name: &str) -> Option<&'static ParamSpec> {
+        self.params.iter().find(|spec| spec.name == name)
+    }
+
+    /// Dynamic parameters, in declaration order. These are the ones an edge may
+    /// drive and the ones that appear in [`ParamValues`].
+    pub fn dynamic_params(&self) -> impl Iterator<Item = &'static ParamSpec> {
+        self.params.iter().filter(|spec| spec.ty.is_dynamic())
+    }
+
+    /// Internal consistency of a declaration. Panics for the same reason
+    /// [`Ports::validate`] does.
+    #[track_caller]
+    pub fn validate(&self) {
+        assert!(!self.type_name.is_empty(), "a node declaration has an empty type name");
+
+        for (index, spec) in self.params.iter().enumerate() {
+            let type_name = self.type_name;
+            assert!(!spec.name.is_empty(), "node type {type_name} has an unnamed parameter");
+            assert!(
+                !self.params[..index].iter().any(|earlier| earlier.name == spec.name),
+                "node type {type_name} declares two parameters named {:?}",
+                spec.name
+            );
+
+            // A default outside its own range is unreachable by construction:
+            // resolution validates every value against the range, so the node
+            // could never run unbound.
+            match spec.ty {
+                ParamType::Float { default, range } => {
+                    check_default_in_range(type_name, spec.name, default, range)
+                }
+                ParamType::Int { default, range } => {
+                    check_default_in_range(type_name, spec.name, default as f64, range)
+                }
+                ParamType::Bool { .. } => {}
+                ParamType::Choice { default, variants } => {
+                    assert!(
+                        !variants.is_empty(),
+                        "node type {type_name} parameter {:?} is a choice with no variants",
+                        spec.name
+                    );
+                    assert!(
+                        variants.contains(&default),
+                        "node type {type_name} parameter {:?} defaults to {default:?}, which is \
+                         not one of its variants {variants:?}",
+                        spec.name
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[track_caller]
+fn check_default_in_range(type_name: &str, param: &str, default: f64, range: Range) {
+    assert!(
+        range.min <= range.max,
+        "node type {type_name} parameter {param:?} declares an empty range [{}, {}]",
+        range.min,
+        range.max
+    );
+    assert!(
+        range.contains(default),
+        "node type {type_name} parameter {param:?} defaults to {default}, outside its own range \
+         [{}, {}]",
+        range.min,
+        range.max
+    );
+}
+
+// -------------------------------------------------------------------- node
+
+pub trait Node: Send + Sync {
+    fn declaration(&self) -> &'static NodeDeclaration;
+
+    /// This instance's ports. Fixed for most node types; derived from a
+    /// construction parameter for a variable fan-out.
+    fn ports(&self) -> &Ports;
+
+    /// The node's state as constructed. Must be `Some` exactly when the
+    /// declaration's contract says `is_stateful`; the request state table
+    /// asserts that.
+    fn init_state(&self) -> Option<Box<dyn NodeState>> {
+        None
+    }
+
+    /// One evaluation. Reads `inputs` positionally in declared port order and
+    /// emits one signal per declared output port, in order.
+    fn apply(
+        &self,
+        ctx: &mut EvalCtx<'_>,
+        pool: &mut SignalPool,
+        inputs: &[Signal],
+        outputs: &mut Outputs<'_>,
+    ) -> Result<(), EvalError>;
+
+    /// One committed token, in order (section 4.3). The executor drives the
+    /// fold; a node may assume it is called once per token and never on a
+    /// speculative sample.
+    fn accept(&self, ctx: &mut NodeCtx<'_>, token: TokenId) {
+        let _ = (ctx, token);
+    }
+}
+
+// ----------------------------------------------------------------- context
+
+/// A node's handle on its own mutable state during one hook call.
+///
+/// Available to both `apply` and `accept`. Parameters are not, because commit is
+/// not an evaluation -- see [`EvalCtx`].
+pub struct NodeCtx<'a> {
+    path: &'a InstancePath,
+    node_type: &'static str,
+    state: Option<&'a mut dyn NodeState>,
+    rng: &'a mut StreamRng,
+}
+
+impl<'a> NodeCtx<'a> {
+    pub fn new(
+        path: &'a InstancePath,
+        node_type: &'static str,
+        state: Option<&'a mut dyn NodeState>,
+        rng: &'a mut StreamRng,
+    ) -> Self {
+        Self { path, node_type, state, rng }
+    }
+
+    pub fn path(&self) -> &InstancePath {
+        self.path
+    }
+
+    pub fn node_type(&self) -> &'static str {
+        self.node_type
+    }
+
+    #[track_caller]
+    pub fn state<T: Any>(&self) -> &T {
+        crate::state::downcast(self.state_slot())
+    }
+
+    #[track_caller]
+    pub fn state_mut<T: Any>(&mut self) -> &mut T {
+        let node_type = self.node_type;
+        let slot = self
+            .state
+            .as_deref_mut()
+            .unwrap_or_else(|| stateless(node_type));
+        crate::state::downcast_mut(slot)
+    }
+
+    /// This instance's random stream, derived from `(request_seed, path)`
+    /// (section 6.5).
+    pub fn rng(&mut self) -> &mut StreamRng {
+        self.rng
+    }
+
+    /// Tags a parameter rejection with the node that produced it.
+    pub fn param_error(&self, param: &'static str, source: ParamError) -> EvalError {
+        EvalError::Param {
+            path: self.path.clone(),
+            node_type: self.node_type,
+            param,
+            source,
+        }
+    }
+
+    /// Section 4.3's `on_empty: error` outcome: a field or mask emptied a
+    /// candidate set that a later node still has to sample from.
+    pub fn empty_distribution(&self, cause: &'static str) -> EvalError {
+        EvalError::EmptyDistribution {
+            path: self.path.clone(),
+            node_type: self.node_type,
+            cause,
+        }
+    }
+
+    #[track_caller]
+    fn state_slot(&self) -> &dyn NodeState {
+        self.state.as_deref().unwrap_or_else(|| stateless(self.node_type))
+    }
+}
+
+#[cold]
+#[track_caller]
+fn stateless(node_type: &str) -> ! {
+    panic!(
+        "node type {node_type} read its state, but its contract declares is_stateful = false so \
+         no state slot was allocated"
+    )
+}
+
+/// [`NodeCtx`] plus the parameter values resolved for this evaluation.
+///
+/// Derefs to `NodeCtx`, so `apply` reaches state and RNG the same way `accept`
+/// does while the extra capability stays visible in the signature.
+pub struct EvalCtx<'a> {
+    node: NodeCtx<'a>,
+    params: ParamValues<'a>,
+}
+
+impl<'a> EvalCtx<'a> {
+    pub fn new(node: NodeCtx<'a>, params: &'a [ParamValue]) -> Self {
+        Self { node, params: ParamValues::new(params) }
+    }
+
+    pub fn params(&self) -> ParamValues<'a> {
+        self.params
+    }
+}
+
+impl<'a> Deref for EvalCtx<'a> {
+    type Target = NodeCtx<'a>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.node
+    }
+}
+
+impl DerefMut for EvalCtx<'_> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.node
+    }
+}
+
+// ----------------------------------------------------------------- outputs
+
+/// Where a node writes its results.
+///
+/// Emission is positional and checked against the declared port kind on the
+/// spot. A node that emits the wrong type would otherwise be caught downstream
+/// by [`Signal::expect_dist`](crate::Signal::expect_dist) and friends, naming
+/// the innocent consumer instead of the node at fault.
+pub struct Outputs<'a> {
+    path: &'a InstancePath,
+    node_type: &'static str,
+    specs: &'a [PortSpec],
+    buf: &'a mut Vec<Signal>,
+}
+
+impl<'a> Outputs<'a> {
+    pub fn new(
+        path: &'a InstancePath,
+        node_type: &'static str,
+        specs: &'a [PortSpec],
+        buf: &'a mut Vec<Signal>,
+    ) -> Self {
+        buf.clear();
+        Self { path, node_type, specs, buf }
+    }
+
+    #[track_caller]
+    pub fn emit(&mut self, signal: Signal) {
+        let index = self.buf.len();
+        let spec = self.specs.get(index).unwrap_or_else(|| {
+            panic!(
+                "node {} ({}) emitted {} signals but declares {} output ports",
+                self.path,
+                self.node_type,
+                index + 1,
+                self.specs.len()
+            )
+        });
+        assert_eq!(
+            signal.kind(),
+            spec.kind,
+            "node {} ({}) emitted a {:?} on output port {:?}, which is declared {:?}",
+            self.path,
+            self.node_type,
+            signal.kind(),
+            spec.name,
+            spec.kind
+        );
+        self.buf.push(signal);
+    }
+
+    pub fn emitted(&self) -> usize {
+        self.buf.len()
+    }
+
+    pub fn expected(&self) -> usize {
+        self.specs.len()
+    }
+}
+
+// ------------------------------------------------------------------ errors
+
+/// A failure during one graph evaluation.
+///
+/// Distinct from load-time [`BuildError`]: these are conditions a valid workflow
+/// can still hit at request time, and they carry the instance path because a
+/// graph may hold several instances of the same node type.
+#[derive(Debug, Clone, thiserror::Error, PartialEq)]
+pub enum EvalError {
+    #[error("node {path} ({node_type}): parameter {param:?} {source}")]
+    Param {
+        path: InstancePath,
+        node_type: &'static str,
+        param: &'static str,
+        #[source]
+        source: ParamError,
+    },
+
+    #[error(
+        "node {path} ({node_type}): {cause} emptied the candidate set. Set this node's on_empty \
+         parameter to \"ignore\" or \"keep_top_1\" if that is intended."
+    )]
+    EmptyDistribution { path: InstancePath, node_type: &'static str, cause: &'static str },
+}

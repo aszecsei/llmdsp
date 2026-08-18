@@ -814,6 +814,7 @@ dependencies = [
  "rand",
  "rand_chacha",
  "sgraph-format",
+ "sha2",
  "thiserror",
 ]
 

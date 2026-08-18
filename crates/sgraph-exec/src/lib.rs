@@ -2,10 +2,25 @@
 //! Deliberately does not depend on sgraph-llama; it defines the Backend trait
 //! that sgraph-llama implements, so the test suite can run on a FakeBackend.
 
+pub mod node;
+pub mod params;
+pub mod path;
 pub mod pool;
+pub mod registry;
+pub mod rng;
 pub mod signal;
+pub mod state;
 
+pub use node::{
+    Contract, CostClass, EvalCtx, EvalError, Node, NodeCtx, NodeDeclaration, NodeFactory, Outputs,
+    PortSpec, Ports,
+};
+pub use params::{ParamError, ParamSpec, ParamType, ParamValue, ParamValues};
+pub use path::{InstancePath, PathError};
 pub use pool::{PoolStats, Recyclable, SignalPool};
+pub use registry::{BuildError, NodeConfig, NodeRegistry};
+pub use rng::{StreamPosition, StreamRng};
 pub use signal::{
     Candidate, CandidateSet, DistHandle, FieldHandle, MaskHandle, Signal, TokenId, TokenSeqHandle,
 };
+pub use state::{Checkpoint, NodeIndex, NodeState, RequestState, StateError};
