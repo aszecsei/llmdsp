@@ -52,7 +52,7 @@ use petgraph::graph::{DiGraph, NodeIndex as PetIndex};
 use sgraph_format::{Arity, SignalKind, Workflow};
 
 use crate::expand::{Endpoint, Expansion, FlatEdge, ScopedBinding, SubgraphResolver, expand};
-use crate::node::{Node, NodeRole, PortSpec};
+use crate::node::{CostClass, Node, NodeRole, PortSpec};
 use crate::params::{BindingError, NarrowedLiteral, ParamSpec};
 use crate::path::{InstancePath, PathError};
 use crate::registry::{BuildError, NodeRegistry};
@@ -310,6 +310,7 @@ pub struct CompiledNode {
     node: Box<dyn Node>,
     inputs: Vec<PortSource>,
     params: Vec<ParamPlan>,
+    releases: Vec<PortSource>,
 }
 
 impl CompiledNode {
@@ -339,6 +340,21 @@ impl CompiledNode {
     pub fn param(&self, name: &str) -> Option<&ParamPlan> {
         self.params.iter().find(|plan| plan.param == name)
     }
+
+    /// Outputs whose last reader is this node, so their buffers may go back to
+    /// the pool once it has run (section 4.2).
+    ///
+    /// Computed here rather than refcounted at runtime, which section 4.2's
+    /// single-consumer rule for `dist` is what makes possible. One caveat the
+    /// executor must honour: a node that mutates in place re-emits the handle it
+    /// was given, and that buffer is still in flight. Releasing it because its
+    /// *producer's* last reader has run would free a live buffer -- loudly,
+    /// thanks to the pool's generation counter, but wrongly. So the executor
+    /// skips any handle the node just emitted; the buffer's remaining life is
+    /// covered by the entry for the output it was re-emitted as.
+    pub fn releases(&self) -> &[PortSource] {
+        &self.releases
+    }
 }
 
 /// Renders the graph's shape rather than its node objects, which are trait
@@ -350,6 +366,7 @@ impl fmt::Debug for CompiledNode {
             .field("type", &self.node.declaration().type_name)
             .field("inputs", &self.inputs)
             .field("params", &self.params)
+            .field("releases", &self.releases)
             .finish()
     }
 }
@@ -360,10 +377,73 @@ pub struct CompiledGraph {
     nodes: Vec<CompiledNode>,
 }
 
+/// What a graph costs to evaluate once, in the units section 5.1 reports.
+///
+/// Counts per class rather than one number, deliberately. Section 4.4 names
+/// forward passes per token as the figure that must be legible before a graph
+/// is run, and that one is exact: a `decode` node is a pass and nothing else is.
+/// Sorts and copies are the other two readouts section 5.1 asks for. Collapsing
+/// all three into the scalar `limits.max_cost_per_request` compares against
+/// would need a weight table, and there is no measurement behind one yet.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CostEstimate {
+    pub free: u32,
+    pub copies: u32,
+    pub sorts: u32,
+    pub decodes: u32,
+}
+
+impl CostEstimate {
+    /// Forward passes per evaluation. Section 4.4: "a graph with one lookahead
+    /// branch runs at least 2x the forward passes of a plain chain", and this is
+    /// what makes that legible before the first token.
+    pub fn forward_passes(&self) -> u32 {
+        self.decodes
+    }
+
+    pub fn nodes(&self) -> u32 {
+        self.free + self.copies + self.sorts + self.decodes
+    }
+
+    /// The most expensive class present, or `None` for an empty graph. What a
+    /// subgraph reports to the graph embedding it.
+    pub fn worst(&self) -> Option<CostClass> {
+        [
+            (self.decodes, CostClass::Decode),
+            (self.sorts, CostClass::Sort),
+            (self.copies, CostClass::Copy),
+            (self.free, CostClass::Free),
+        ]
+        .into_iter()
+        .find(|(count, _)| *count > 0)
+        .map(|(_, class)| class)
+    }
+
+    fn add(&mut self, class: CostClass) {
+        let counter = match class {
+            CostClass::Free => &mut self.free,
+            CostClass::Copy => &mut self.copies,
+            CostClass::Sort => &mut self.sorts,
+            CostClass::Decode => &mut self.decodes,
+        };
+        *counter += 1;
+    }
+}
+
 impl CompiledGraph {
     /// Nodes in topological order.
     pub fn nodes(&self) -> &[CompiledNode] {
         &self.nodes
+    }
+
+    /// What one evaluation of this graph costs, aggregated from the declared
+    /// class of every node.
+    pub fn cost(&self) -> CostEstimate {
+        let mut estimate = CostEstimate::default();
+        for node in &self.nodes {
+            estimate.add(node.node().declaration().cost_class);
+        }
+        estimate
     }
 
     pub fn len(&self) -> usize {
@@ -994,16 +1074,19 @@ fn assemble(
                 node: b.node,
                 inputs,
                 params,
+                releases: Vec::new(),
             })
         })
         .collect();
 
-    let nodes: Vec<CompiledNode> = order
+    let mut nodes: Vec<CompiledNode> = order
         .iter()
         .map(|&original| {
             pending[original].take().expect("each index appears exactly once in a topo order")
         })
         .collect();
+
+    assign_releases(&mut nodes);
 
     debug_assert!(
         nodes.iter().enumerate().all(|(position, node)| {
@@ -1017,4 +1100,33 @@ fn assemble(
     );
 
     CompiledGraph { nodes }
+}
+
+/// Records, against each node, the outputs whose last reader it is.
+///
+/// An output nothing reads is released by its own producer, so a buffer never
+/// outlives the evaluation that made it even when a branch goes nowhere.
+fn assign_releases(nodes: &mut [CompiledNode]) {
+    let mut last_reader: Vec<Vec<usize>> = nodes
+        .iter()
+        .map(|node| vec![usize::MAX; node.node().ports().outputs().len()])
+        .collect();
+
+    for (index, node) in nodes.iter().enumerate() {
+        let driven = node.params.iter().filter_map(|plan| match &plan.binding {
+            ParamBinding::Edge(source) => Some(source),
+            _ => None,
+        });
+        for source in node.inputs.iter().chain(driven) {
+            let reader = &mut last_reader[source.node][source.port];
+            *reader = if *reader == usize::MAX { index } else { (*reader).max(index) };
+        }
+    }
+
+    for (producer, ports) in last_reader.into_iter().enumerate() {
+        for (port, reader) in ports.into_iter().enumerate() {
+            let at = if reader == usize::MAX { producer } else { reader };
+            nodes[at].releases.push(PortSource { node: producer, port });
+        }
+    }
 }

@@ -9,6 +9,7 @@ pub mod params;
 pub mod path;
 pub mod pool;
 pub mod registry;
+pub mod request;
 pub mod rng;
 pub mod signal;
 pub mod state;
@@ -19,8 +20,8 @@ pub use expand::{
     expand,
 };
 pub use graph::{
-    CompiledGraph, CompiledNode, LoadError, Loaded, LoadedNode, ParamBinding, ParamPlan,
-    PortSource, compile, compile_root, load, load_root,
+    CompiledGraph, CompiledNode, CostEstimate, LoadError, Loaded, LoadedNode, ParamBinding,
+    ParamPlan, PortSource, compile, compile_root, load, load_root,
 };
 pub use node::{
     Contract, CostClass, EvalCtx, EvalError, Node, NodeCtx, NodeDeclaration, NodeFactory, NodeRole,
@@ -33,6 +34,7 @@ pub use params::{
 pub use path::{InstancePath, PathError};
 pub use pool::{PoolStats, Recyclable, SignalPool};
 pub use registry::{BuildError, NodeConfig, NodeRegistry};
+pub use request::RequestParams;
 pub use rng::{StreamPosition, StreamRng};
 pub use stream_key::StreamKey;
 pub use signal::{
