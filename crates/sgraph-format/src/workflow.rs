@@ -10,8 +10,11 @@
 
 use std::collections::BTreeMap;
 
+use std::fmt;
+
 use schemars::JsonSchema;
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde::ser::SerializeMap;
+use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 
 use crate::expr::Expr;
 use crate::uid::{Identity, Uid};
@@ -225,41 +228,62 @@ pub struct ArgumentDecl {
     pub derived: Option<DerivedExpr>,
 }
 
+/// A token-keyed map, as JSON writes it: `{"1234": -0.5, "99": 2.0}`.
+///
+/// JSON object keys are strings, so the integer keys are parsed and validated
+/// here rather than carried as text and reinterpreted later. A key that is not
+/// an integer is a parse error naming the key, which is the whole reason this
+/// is not a `BTreeMap<String, f64>`.
+pub type TokenMap = BTreeMap<i64, f64>;
+
 /// A literal written directly into a node parameter binding.
 ///
 /// Distinct from [`ArgValue`], which stays numeric because [`ArgType`] is: a
-/// workflow *argument* is a knob with a range, and there is no string-typed
-/// knob. A node *parameter* is a wider thing -- section 4.3's
-/// `on_empty: {error | ignore | keep_top_1}` is a closed set of names -- so a
-/// binding admits text that an argument never could.
+/// workflow *argument* is a knob with a range, and there is no string-typed or
+/// map-typed knob. A node *parameter* is a wider thing -- section 4.3's
+/// `on_empty: {error | ignore | keep_top_1}` is a closed set of names, and its
+/// `BiasField` is a token-to-float map -- so a binding admits shapes an
+/// argument never could.
 ///
-/// Which strings are acceptable is not a question this layer can answer. The
-/// node's declared parameter narrows an arbitrary `Text` to one of its declared
-/// variants at load, and a string that is not one of them is a load error.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(untagged)]
+/// Which of those a given parameter accepts is not a question this layer can
+/// answer. The node's declared parameter narrows the value at load, and one of
+/// the wrong shape is a load error.
+///
+/// Deserialized by hand rather than as an untagged enum. Untagged reports
+/// nothing better than "did not match any variant", which for a map with one
+/// bad key is a uselessly vague message.
+#[derive(Debug, Clone, PartialEq, JsonSchema)]
+#[schemars(untagged)]
 pub enum LiteralValue {
     Bool(bool),
     Int(i64),
     Float(f64),
     Text(String),
+    Map(TokenMap),
 }
 
 impl LiteralValue {
     /// The numeric reading, for a parameter declared float, int, or bool.
-    /// `None` for text, which no numeric parameter accepts.
+    /// `None` for anything that is not a single number.
     pub fn as_f64(&self) -> Option<f64> {
         match self {
             LiteralValue::Bool(b) => Some(if *b { 1.0 } else { 0.0 }),
             LiteralValue::Int(i) => Some(*i as f64),
             LiteralValue::Float(f) => Some(*f),
-            LiteralValue::Text(_) => None,
+            LiteralValue::Text(_) | LiteralValue::Map(_) => None,
         }
     }
 
     pub fn as_text(&self) -> Option<&str> {
         match self {
             LiteralValue::Text(text) => Some(text),
+            _ => None,
+        }
+    }
+
+    pub fn as_map(&self) -> Option<&TokenMap> {
+        match self {
+            LiteralValue::Map(map) => Some(map),
             _ => None,
         }
     }
@@ -271,7 +295,87 @@ impl LiteralValue {
             LiteralValue::Int(i) => i.to_string(),
             LiteralValue::Float(f) => f.to_string(),
             LiteralValue::Text(text) => format!("{text:?}"),
+            LiteralValue::Map(map) => format!("a map of {} entries", map.len()),
         }
+    }
+}
+
+impl Serialize for LiteralValue {
+    fn serialize<S: Serializer>(&self, ser: S) -> Result<S::Ok, S::Error> {
+        match self {
+            LiteralValue::Bool(b) => ser.serialize_bool(*b),
+            LiteralValue::Int(i) => ser.serialize_i64(*i),
+            LiteralValue::Float(f) => ser.serialize_f64(*f),
+            LiteralValue::Text(text) => ser.serialize_str(text),
+            LiteralValue::Map(map) => {
+                // Back out as string keys, which is the only thing JSON has.
+                // Canonicalization then orders them as strings, so the content
+                // hash does not depend on how a writer sorted its integers.
+                let mut entries = ser.serialize_map(Some(map.len()))?;
+                for (key, value) in map {
+                    entries.serialize_entry(&key.to_string(), value)?;
+                }
+                entries.end()
+            }
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for LiteralValue {
+    fn deserialize<D: Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+        de.deserialize_any(LiteralValueVisitor)
+    }
+}
+
+struct LiteralValueVisitor;
+
+impl<'de> de::Visitor<'de> for LiteralValueVisitor {
+    type Value = LiteralValue;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a number, a boolean, a variant name, or a map keyed by token id")
+    }
+
+    fn visit_bool<E: de::Error>(self, value: bool) -> Result<Self::Value, E> {
+        Ok(LiteralValue::Bool(value))
+    }
+
+    fn visit_i64<E: de::Error>(self, value: i64) -> Result<Self::Value, E> {
+        Ok(LiteralValue::Int(value))
+    }
+
+    fn visit_u64<E: de::Error>(self, value: u64) -> Result<Self::Value, E> {
+        i64::try_from(value).map(LiteralValue::Int).map_err(|_| {
+            de::Error::custom(format!("{value} does not fit in a signed 64-bit integer"))
+        })
+    }
+
+    fn visit_f64<E: de::Error>(self, value: f64) -> Result<Self::Value, E> {
+        Ok(LiteralValue::Float(value))
+    }
+
+    fn visit_str<E: de::Error>(self, value: &str) -> Result<Self::Value, E> {
+        Ok(LiteralValue::Text(value.to_string()))
+    }
+
+    fn visit_map<M: de::MapAccess<'de>>(self, mut access: M) -> Result<Self::Value, M::Error> {
+        let mut map = TokenMap::new();
+        while let Some((key, value)) = access.next_entry::<String, f64>()? {
+            // The validation this shape exists for: a key that is not an
+            // integer names itself in the error rather than collapsing into
+            // "did not match any variant".
+            let token = key.parse::<i64>().map_err(|_| {
+                de::Error::custom(format!(
+                    "map keys are token ids, and {key:?} is not an integer"
+                ))
+            })?;
+            if map.insert(token, value).is_some() {
+                return Err(de::Error::custom(format!(
+                    "token {token} appears twice, and JSON gives no way to say which was meant"
+                )));
+            }
+        }
+        Ok(LiteralValue::Map(map))
     }
 }
 
@@ -284,7 +388,7 @@ impl LiteralValue {
 /// as an edge rather than a binding, and it *overrides* whatever appears here.
 /// Precedence is signal > argument > literal, which is why the Canvas shows the
 /// resolution mode on the node face.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 #[serde(untagged)]
 pub enum Binding {
     /// `{ "$arg": "temperature" }`
@@ -292,9 +396,57 @@ pub enum Binding {
         #[serde(rename = "$arg")]
         arg: String,
     },
-    /// `{ "value": 0.8 }`, or `{ "value": "keep_top_1" }` for a parameter
-    /// declaring a closed set of variants.
+    /// `{ "value": 0.8 }`, or a variant name, or a token-keyed map, depending
+    /// on what the parameter declares.
     Literal { value: LiteralValue },
+}
+
+/// Deserialized by hand for the same reason [`LiteralValue`] is: untagged
+/// reports "did not match any variant", which would swallow the precise message
+/// a malformed map produces one level down.
+impl<'de> Deserialize<'de> for Binding {
+    fn deserialize<D: Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+        de.deserialize_map(BindingVisitor)
+    }
+}
+
+struct BindingVisitor;
+
+impl<'de> de::Visitor<'de> for BindingVisitor {
+    type Value = Binding;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(r#"{"value": ...} or {"$arg": "name"}"#)
+    }
+
+    fn visit_map<M: de::MapAccess<'de>>(self, mut access: M) -> Result<Self::Value, M::Error> {
+        let Some(key) = access.next_key::<String>()? else {
+            return Err(de::Error::custom(
+                r#"a binding needs one of "value" or "$arg", and this one is empty"#,
+            ));
+        };
+
+        let binding = match key.as_str() {
+            "$arg" => Binding::Argument {
+                arg: access.next_value()?,
+            },
+            "value" => Binding::Literal {
+                value: access.next_value()?,
+            },
+            other => {
+                return Err(de::Error::custom(format!(
+                    r#"a binding is written as "value" or "$arg", not {other:?}"#
+                )));
+            }
+        };
+
+        if let Some(extra) = access.next_key::<String>()? {
+            return Err(de::Error::custom(format!(
+                "a binding carries one of \"value\" or \"$arg\", and this one also has                  {extra:?}; a parameter takes its value from exactly one place (section 4.5)"
+            )));
+        }
+        Ok(binding)
+    }
 }
 
 // -------------------------------------------------------------------- nodes

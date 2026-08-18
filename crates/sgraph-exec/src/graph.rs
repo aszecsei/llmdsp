@@ -53,7 +53,7 @@ use sgraph_format::{Arity, SignalKind, Workflow};
 
 use crate::backend::Capabilities;
 use crate::expand::{Endpoint, Expansion, FlatEdge, ScopedBinding, SubgraphResolver, expand};
-use crate::node::{CostClass, Node, NodeRole, PortSpec, SortRequirement};
+use crate::node::{CostClass, Node, NodeRole, PortAccess, PortSpec, SortRequirement};
 use crate::params::{BindingError, NarrowedLiteral, ParamSpec};
 use crate::path::{InstancePath, PathError};
 use crate::registry::{BuildError, NodeRegistry};
@@ -186,8 +186,9 @@ pub enum LoadError {
     PortNotConnected { target: String },
 
     #[error(
-        "output port {port} feeds {consumers} consumers, but a dist may only fan out through \
-         an explicit Split (section 4.2), which is what makes the copy cost visible"
+        "output port {port} feeds {consumers} nodes that each change the candidate set, and a \
+         dist admits one writer. Readers may share it freely; a second writer needs an explicit \
+         Split (section 4.2), which is what makes the copy cost visible."
     )]
     ImplicitDistFanOut { port: String, consumers: usize },
 
@@ -723,8 +724,10 @@ enum SinkKey {
 #[derive(Default)]
 struct Wiring {
     into: BTreeMap<(usize, SinkKey), PortSource>,
-    /// Outgoing edge count per (producer node index, output port).
-    fan_out: BTreeMap<(usize, usize), usize>,
+    /// Per (producer node index, output port): the consumers that change the
+    /// buffer, and the ones that only read it.
+    writers: BTreeMap<(usize, usize), Vec<usize>>,
+    readers: BTreeMap<(usize, usize), Vec<usize>>,
 }
 
 fn resolve_edges(
@@ -791,10 +794,20 @@ fn resolve_edges(
             });
             continue;
         }
-        *wiring
-            .fan_out
+        let consumers = match sink {
+            SinkKey::Port(in_port) => {
+                match built[edge.to.node].node().ports().inputs()[in_port].access {
+                    PortAccess::Mutates => &mut wiring.writers,
+                    PortAccess::Reads => &mut wiring.readers,
+                }
+            }
+            // A parameter reads a scalar; it cannot change a candidate set.
+            SinkKey::Param(_) => &mut wiring.readers,
+        };
+        consumers
             .entry((edge.from.node, out_port))
-            .or_insert(0) += 1;
+            .or_default()
+            .push(edge.to.node);
     }
 
     check_every_input_connected(built, &wiring, &attempted, errors);
@@ -912,12 +925,12 @@ fn check_every_input_connected(
 /// visible -- and it is also what makes pool liveness decidable, since every
 /// dist handle then has exactly one consumer.
 fn check_dist_fan_out(built: &[LoadedNode], wiring: &Wiring, errors: &mut Vec<LoadError>) {
-    for (&(node, port), &consumers) in &wiring.fan_out {
+    for (&(node, port), writers) in &wiring.writers {
         let spec = &built[node].node().ports().outputs()[port];
-        if spec.kind == SignalKind::Dist && consumers > 1 {
+        if spec.kind == SignalKind::Dist && writers.len() > 1 {
             errors.push(LoadError::ImplicitDistFanOut {
                 port: format!("{}.{}", built[node].id(), spec.name),
-                consumers,
+                consumers: writers.len(),
             });
         }
     }
@@ -1061,6 +1074,23 @@ fn schedule(
         .collect();
     for (&(consumer, _), source) in &wiring.into {
         graph.add_edge(indices[source.node], indices[consumer], ());
+    }
+
+    // A reader shares a buffer with the one node allowed to change it, so it
+    // has to run first or it observes the change. Ordering them here makes that
+    // a property of the schedule rather than a rule the executor could break.
+    // If some other path already forces the writer first, the resulting cycle is
+    // the honest answer: the graph asks for both orders at once, and quietly
+    // picking one would make the reading depend on how a tie was broken.
+    for (port, readers) in &wiring.readers {
+        let Some(writers) = wiring.writers.get(port) else {
+            continue;
+        };
+        for writer in writers {
+            for reader in readers.iter().filter(|reader| *reader != writer) {
+                graph.add_edge(indices[*reader], indices[*writer], ());
+            }
+        }
     }
 
     // Tarjan rather than toposort's own error, for two reasons: a strongly

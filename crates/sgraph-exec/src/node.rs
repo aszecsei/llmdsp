@@ -185,6 +185,28 @@ pub enum CostClass {
 
 // ------------------------------------------------------------------- ports
 
+/// What a node does to the buffer arriving at an input port (section 4.2).
+///
+/// Only consulted for `dist`, where the buffer is expensive and mutable. A
+/// candidate set admits one writer and any number of readers -- so a probe can
+/// tap the path without forcing a full copy, while anything that changes the
+/// set still has to be the only one doing so.
+///
+/// [`Mutates`](PortAccess::Mutates) is the default, and deliberately the unsafe
+/// direction to get wrong in only one way: a node wrongly declared a reader
+/// could scribble on a set another node is about to read, and nothing would
+/// notice. A node wrongly declared a writer only forces a `Split` that was not
+/// strictly needed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PortAccess {
+    /// May change the set. At most one per producing port.
+    #[default]
+    Mutates,
+    /// Observes without changing. Scheduled before the writer, so it sees the
+    /// set as its producer left it.
+    Reads,
+}
+
 /// One typed port on a node.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PortSpec {
@@ -194,6 +216,11 @@ pub struct PortSpec {
     /// Canvas can refuse to wire a multi-token proposal into a node that means
     /// "the token".
     pub arity: Arity,
+
+    /// What this node does to the buffer arriving here. Meaningful only for an
+    /// input port carrying a `dist`.
+    pub access: PortAccess,
+
     pub description: &'static str,
 }
 
@@ -203,6 +230,20 @@ impl PortSpec {
             name,
             kind,
             arity: Arity::Any,
+            access: PortAccess::Mutates,
+            description,
+        }
+    }
+
+    /// An input that observes without changing, so it does not need a `Split`
+    /// of its own. Probes are the motivating case: tapping a candidate set to
+    /// measure it should not cost a full copy.
+    pub const fn reads(name: &'static str, kind: SignalKind, description: &'static str) -> Self {
+        Self {
+            name,
+            kind,
+            arity: Arity::Any,
+            access: PortAccess::Reads,
             description,
         }
     }
@@ -212,6 +253,7 @@ impl PortSpec {
             name,
             kind: SignalKind::TokenSeq,
             arity: Arity::ExactlyOne,
+            access: PortAccess::Mutates,
             description,
         }
     }

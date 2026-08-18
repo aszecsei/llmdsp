@@ -30,7 +30,7 @@ pub use graph::{
 };
 pub use node::{
     Contract, CostClass, EvalCtx, EvalError, Node, NodeCtx, NodeDeclaration, NodeFactory, NodeRole,
-    Outputs, PortSpec, Ports, SortRequirement,
+    Outputs, PortAccess, PortSpec, Ports, SortRequirement,
 };
 pub use palette::SampleMode;
 pub use params::{

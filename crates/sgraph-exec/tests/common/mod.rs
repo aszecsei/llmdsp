@@ -53,7 +53,9 @@ pub fn registry() -> NodeRegistry {
         .register(&TOP_K)
         .register(&TOP_P)
         .register(&PENALTY)
-        .register(&TRIM_TAIL);
+        .register(&TRIM_TAIL)
+        .register(&PROBE)
+        .register(&PROBE_THROUGH);
     registry
 }
 
@@ -952,6 +954,91 @@ impl Node for AcceptOne {
         let tokens = pool.token_seq(inputs[0].expect_token_seq());
         let id = tokens.first().copied().unwrap_or_default();
         outputs.emit(Signal::Scalar(id as f32));
+        Ok(())
+    }
+}
+
+// ------------------------------------------------------------ read-only taps
+//
+// A probe measures a candidate set and emits a number. It changes nothing, so
+// its input port declares `Reads` and it can share a set with the one node
+// allowed to write it.
+
+pub static PROBE: NodeDeclaration = NodeDeclaration {
+    type_name: "TestProbe",
+    summary: "Measures a candidate set without changing it.",
+    role: NodeRole::Ordinary,
+    contract: Contract::PURE,
+    cost_class: CostClass::Free,
+    params: &[],
+    factory: |_| {
+        Ok(Box::new(Probe {
+            declaration: &PROBE,
+            ports: &PROBE_PORTS,
+        }))
+    },
+};
+
+/// The same, but its scalar can be wired onward -- enough to build a graph that
+/// asks to run both before and after the writer.
+pub static PROBE_THROUGH: NodeDeclaration = NodeDeclaration {
+    type_name: "TestProbeThrough",
+    summary: "A probe whose reading drives something downstream.",
+    role: NodeRole::Ordinary,
+    contract: Contract::PURE,
+    cost_class: CostClass::Free,
+    params: &[],
+    factory: |_| {
+        Ok(Box::new(Probe {
+            declaration: &PROBE_THROUGH,
+            ports: &PROBE_THROUGH_PORTS,
+        }))
+    },
+};
+
+/// A reader that also takes a scalar, so it can be made to depend on something
+/// downstream of the writer it shares with -- the only way to ask for both
+/// orders at once.
+static PROBE_THROUGH_PORTS: Ports = Ports::fixed(
+    &[
+        PortSpec::reads("dist", SignalKind::Dist, "The set to measure."),
+        PortSpec::new("gate", SignalKind::Scalar, "Anything this must run after."),
+    ],
+    &[PortSpec::new("out", SignalKind::Scalar, "The measurement.")],
+);
+
+static PROBE_PORTS: Ports = Ports::fixed(
+    &[PortSpec::reads(
+        "dist",
+        SignalKind::Dist,
+        "The set to measure.",
+    )],
+    &[PortSpec::new("out", SignalKind::Scalar, "The measurement.")],
+);
+
+struct Probe {
+    declaration: &'static NodeDeclaration,
+    ports: &'static Ports,
+}
+
+impl Node for Probe {
+    fn declaration(&self) -> &'static NodeDeclaration {
+        self.declaration
+    }
+
+    fn ports(&self) -> &Ports {
+        self.ports
+    }
+
+    fn apply(
+        &self,
+        _ctx: &mut EvalCtx<'_>,
+        pool: &mut SignalPool,
+        inputs: &[Signal],
+        outputs: &mut Outputs<'_>,
+    ) -> Result<(), EvalError> {
+        let set = pool.dist(inputs[0].expect_dist());
+        outputs.emit(Signal::Scalar(set.len() as f32));
         Ok(())
     }
 }

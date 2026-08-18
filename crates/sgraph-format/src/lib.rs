@@ -20,5 +20,5 @@ pub use uid::{Identity, Uid, UidError};
 pub use workflow::{
     ArgType, ArgValue, ArgumentDecl, Arity, Binding, CURRENT_SCHEMA_VERSION, Constraints,
     DerivedExpr, Edge, Limits, LiteralValue, Metadata, NodeBody, NodeId, NodeInstance, PortDecl,
-    PortRef, Range, SignalKind, SignalSpec, Workflow,
+    PortRef, Range, SignalKind, SignalSpec, TokenMap, Workflow,
 };
