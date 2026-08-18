@@ -19,6 +19,6 @@ pub use hash::{ContentHash, HashError, canonical_bytes};
 pub use uid::{Identity, Uid, UidError};
 pub use workflow::{
     ArgType, ArgValue, ArgumentDecl, Arity, Binding, CURRENT_SCHEMA_VERSION, Constraints,
-    DerivedExpr, Edge, Limits, Metadata, NodeBody, NodeId, NodeInstance, PortDecl, PortRef, Range,
-    SignalKind, SignalSpec, Workflow,
+    DerivedExpr, Edge, Limits, LiteralValue, Metadata, NodeBody, NodeId, NodeInstance, PortDecl,
+    PortRef, Range, SignalKind, SignalSpec, Workflow,
 };

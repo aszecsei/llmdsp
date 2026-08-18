@@ -218,6 +218,56 @@ pub struct ArgumentDecl {
     pub derived: Option<DerivedExpr>,
 }
 
+/// A literal written directly into a node parameter binding.
+///
+/// Distinct from [`ArgValue`], which stays numeric because [`ArgType`] is: a
+/// workflow *argument* is a knob with a range, and there is no string-typed
+/// knob. A node *parameter* is a wider thing -- section 4.3's
+/// `on_empty: {error | ignore | keep_top_1}` is a closed set of names -- so a
+/// binding admits text that an argument never could.
+///
+/// Which strings are acceptable is not a question this layer can answer. The
+/// node's declared parameter narrows an arbitrary `Text` to one of its declared
+/// variants at load, and a string that is not one of them is a load error.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum LiteralValue {
+    Bool(bool),
+    Int(i64),
+    Float(f64),
+    Text(String),
+}
+
+impl LiteralValue {
+    /// The numeric reading, for a parameter declared float, int, or bool.
+    /// `None` for text, which no numeric parameter accepts.
+    pub fn as_f64(&self) -> Option<f64> {
+        match self {
+            LiteralValue::Bool(b) => Some(if *b { 1.0 } else { 0.0 }),
+            LiteralValue::Int(i) => Some(*i as f64),
+            LiteralValue::Float(f) => Some(*f),
+            LiteralValue::Text(_) => None,
+        }
+    }
+
+    pub fn as_text(&self) -> Option<&str> {
+        match self {
+            LiteralValue::Text(text) => Some(text),
+            _ => None,
+        }
+    }
+
+    /// How this value reads in a diagnostic.
+    pub fn describe(&self) -> String {
+        match self {
+            LiteralValue::Bool(b) => b.to_string(),
+            LiteralValue::Int(i) => i.to_string(),
+            LiteralValue::Float(f) => f.to_string(),
+            LiteralValue::Text(text) => format!("{text:?}"),
+        }
+    }
+}
+
 // ----------------------------------------------------------------- bindings
 
 /// How a node parameter gets its value (section 4.5).
@@ -235,8 +285,9 @@ pub enum Binding {
         #[serde(rename = "$arg")]
         arg: String,
     },
-    /// `{ "value": 0.8 }`
-    Literal { value: ArgValue },
+    /// `{ "value": 0.8 }`, or `{ "value": "keep_top_1" }` for a parameter
+    /// declaring a closed set of variants.
+    Literal { value: LiteralValue },
 }
 
 // -------------------------------------------------------------------- nodes
