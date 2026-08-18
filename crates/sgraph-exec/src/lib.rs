@@ -25,7 +25,7 @@ pub use graph::{
 };
 pub use node::{
     Contract, CostClass, EvalCtx, EvalError, Node, NodeCtx, NodeDeclaration, NodeFactory, NodeRole,
-    Outputs, PortSpec, Ports,
+    Outputs, PortSpec, Ports, SortRequirement,
 };
 pub use params::{
     BindingError, ChoiceParam, NameSpace, NarrowedLiteral, ParamError, ParamSpec, ParamType,

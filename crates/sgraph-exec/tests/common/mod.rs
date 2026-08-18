@@ -20,7 +20,7 @@ use rand::RngCore;
 use sgraph_exec::{
     Contract, CostClass, EvalCtx, EvalError, Node, NodeConfig, NodeCtx, NodeDeclaration,
     NameSpace, NodeRegistry, NodeRole, NodeState, Outputs, ParamSpec, ParamType, PortSpec, Ports,
-    Signal, SignalPool, TokenId,
+    Signal, SignalPool, SortRequirement, TokenId,
 };
 use sgraph_format::{Range, SignalKind};
 
@@ -39,7 +39,11 @@ pub fn registry() -> NodeRegistry {
         .register(&ACCEPT_ONE)
         .register(&INPUT)
         .register(&DIST_OUTPUT)
-        .register(&SPLIT);
+        .register(&SPLIT)
+        .register(&TOP_K)
+        .register(&TOP_P)
+        .register(&PENALTY)
+        .register(&TRIM_TAIL);
     registry
 }
 
@@ -67,12 +71,7 @@ pub static COUNTER: NodeDeclaration = NodeDeclaration {
     type_name: "TestCounter",
     summary: "Emits how many tokens have been committed since reset.",
     role: NodeRole::Ordinary,
-    contract: Contract {
-        requires_sorted: false,
-        preserves_normalization: false,
-        is_stateful: true,
-        is_stochastic: false,
-    },
+    contract: Contract { is_stateful: true, ..Contract::PURE },
     cost_class: CostClass::Free,
     params: &[],
     factory: |_| Ok(Box::new(Counter)),
@@ -125,7 +124,9 @@ pub static SCALE: NodeDeclaration = NodeDeclaration {
     type_name: "TestScale",
     summary: "Multiplies every candidate logit by a factor.",
     role: NodeRole::Ordinary,
-    contract: Contract::PURE,
+    // Temperature's shape: every logit scaled by the same non-negative factor,
+    // so the biggest stays the biggest and a sort upstream survives.
+    contract: Contract { preserves_sorting: true, ..Contract::PURE },
     cost_class: CostClass::Free,
     params: &[ParamSpec {
         name: "factor",
@@ -442,6 +443,101 @@ pub fn build(
 /// shape a plain hand-written workflow produces.
 pub fn key_by_id(id: &str) -> sgraph_exec::StreamKey {
     sgraph_exec::StreamKey::unsalted(sgraph_format::Identity::Named(id))
+}
+
+// ------------------------------------------------------------- sorting
+//
+// Enough of the gate and field shapes to exercise section 6.5's insertion and
+// elision without waiting for the real palette.
+
+/// Keeps the 40 largest. Needs them found and ordered; leaves what survives in
+/// order.
+pub static TOP_K: NodeDeclaration = NodeDeclaration {
+    type_name: "TestTopK",
+    summary: "Keeps the 40 largest candidates.",
+    role: NodeRole::Ordinary,
+    contract: Contract {
+        sort: SortRequirement::Top(40),
+        preserves_sorting: true,
+        ..Contract::PURE
+    },
+    cost_class: CostClass::Free,
+    params: &[],
+    factory: |_| Ok(Box::new(PassThrough { declaration: &TOP_K })),
+};
+
+/// A wider gate, so a chain of the two can be served by one sort.
+pub static TOP_P: NodeDeclaration = NodeDeclaration {
+    type_name: "TestTopP",
+    summary: "Keeps candidates up to a cumulative mass, needing 100 in order.",
+    role: NodeRole::Ordinary,
+    contract: Contract {
+        sort: SortRequirement::Top(100),
+        preserves_sorting: true,
+        ..Contract::PURE
+    },
+    cost_class: CostClass::Free,
+    params: &[],
+    factory: |_| Ok(Box::new(PassThrough { declaration: &TOP_P })),
+};
+
+/// Adds a different number to each candidate, so anything can overtake
+/// anything. The reason `preserves_sorting` has to be declared rather than
+/// assumed.
+pub static PENALTY: NodeDeclaration = NodeDeclaration {
+    type_name: "TestPenalty",
+    summary: "Adds a per-candidate penalty, which can reorder.",
+    role: NodeRole::Ordinary,
+    contract: Contract::PURE,
+    cost_class: CostClass::Free,
+    params: &[],
+    factory: |_| Ok(Box::new(PassThrough { declaration: &PENALTY })),
+};
+
+/// Reads the tail rather than the head, so its demand cannot merge with a
+/// `Top` one.
+pub static TRIM_TAIL: NodeDeclaration = NodeDeclaration {
+    type_name: "TestTrimTail",
+    summary: "Reads the 20 smallest candidates.",
+    role: NodeRole::Ordinary,
+    contract: Contract {
+        sort: SortRequirement::Bottom(20),
+        preserves_sorting: true,
+        ..Contract::PURE
+    },
+    cost_class: CostClass::Free,
+    params: &[],
+    factory: |_| Ok(Box::new(PassThrough { declaration: &TRIM_TAIL })),
+};
+
+static DIST_THROUGH_PORTS: Ports = Ports::fixed(
+    &[PortSpec::new("dist", SignalKind::Dist, "Candidates in.")],
+    &[PortSpec::new("dist", SignalKind::Dist, "Candidates out.")],
+);
+
+struct PassThrough {
+    declaration: &'static NodeDeclaration,
+}
+
+impl Node for PassThrough {
+    fn declaration(&self) -> &'static NodeDeclaration {
+        self.declaration
+    }
+
+    fn ports(&self) -> &Ports {
+        &DIST_THROUGH_PORTS
+    }
+
+    fn apply(
+        &self,
+        _ctx: &mut EvalCtx<'_>,
+        _pool: &mut SignalPool,
+        inputs: &[Signal],
+        outputs: &mut Outputs<'_>,
+    ) -> Result<(), EvalError> {
+        outputs.emit(inputs[0]);
+        Ok(())
+    }
 }
 
 // ------------------------------------------------------- structural roles

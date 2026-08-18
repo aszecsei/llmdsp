@@ -40,14 +40,90 @@ use crate::state::NodeState;
 
 // ---------------------------------------------------------------- contract
 
+/// How much of a candidate set has to be in order, either as what a node needs
+/// or as what a set is known to have (section 6.5).
+///
+/// The two readings are the same values, so one type serves both: a node
+/// *requires* `Top(40)`, and a set that has been partially sorted *guarantees*
+/// `Top(40)`. [`satisfies`](SortRequirement::satisfies) is what relates them.
+///
+/// Sizes are upper bounds, not exact values. A gate whose `k` is signal-driven
+/// cannot know at load what it will ask for, so it declares the largest it
+/// could ever need -- its parameter's range maximum. Sorting more than turned
+/// out to be necessary is slow; sorting less is wrong.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SortRequirement {
+    /// Order is irrelevant. As a guarantee: nothing is known about the order.
+    None,
+    /// Every candidate in descending-logit order.
+    Full,
+    /// The `k` largest, in order, at the front. The remainder may be in any
+    /// order -- which is the whole point, since a partial sort of 40 out of
+    /// 128k is a different operation from a full one.
+    Top(usize),
+    /// The `k` smallest, in order. The mirror of [`Top`](SortRequirement::Top),
+    /// for a gate that trims from the tail.
+    Bottom(usize),
+}
+
+impl SortRequirement {
+    /// Whether a set with `self` as its guarantee can be handed to a node
+    /// requiring `needed` without sorting first.
+    pub fn satisfies(self, needed: SortRequirement) -> bool {
+        match (self, needed) {
+            (_, SortRequirement::None) => true,
+            (SortRequirement::Full, _) => true,
+            (SortRequirement::Top(have), SortRequirement::Top(want)) => have >= want,
+            (SortRequirement::Bottom(have), SortRequirement::Bottom(want)) => have >= want,
+            _ => false,
+        }
+    }
+
+    /// The weakest requirement satisfying both.
+    ///
+    /// This is what sizes one sort to serve a whole run of nodes: section 6.5
+    /// asks for a partial sort sized to the largest downstream `min_keep`, and
+    /// merging the demands along the chain is how that number is found. Needing
+    /// both ends collapses to [`Full`](SortRequirement::Full), since no partial
+    /// sort delivers both.
+    pub fn merge(self, other: SortRequirement) -> SortRequirement {
+        use SortRequirement::*;
+        match (self, other) {
+            (None, other) | (other, None) => other,
+            (Full, _) | (_, Full) => Full,
+            (Top(a), Top(b)) => Top(a.max(b)),
+            (Bottom(a), Bottom(b)) => Bottom(a.max(b)),
+            (Top(_), Bottom(_)) | (Bottom(_), Top(_)) => Full,
+        }
+    }
+
+    pub fn is_none(self) -> bool {
+        matches!(self, SortRequirement::None)
+    }
+}
+
 /// What the scheduler needs to know about a node without running it
 /// (section 4.3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Contract {
-    /// The node reads candidates in descending-logit order. The executor
-    /// inserts a sort where this demands one and elides it where a predecessor
-    /// already established the invariant (section 6.5).
-    pub requires_sorted: bool,
+    /// How much order the node needs to do its job. The executor inserts a sort
+    /// where this demands one and elides it where a predecessor already
+    /// established the invariant (section 6.5).
+    pub sort: SortRequirement,
+
+    /// Whether a sorted candidate set is *still* sorted after this node runs.
+    ///
+    /// Not the same as "sort-stable" in the usual sense; this is about whether
+    /// the node can reorder at all. `Temperature` scales every logit by the same
+    /// positive factor, so the biggest stays the biggest -- true. `Apply` adds a
+    /// different number to each, so a candidate can overtake -- false.
+    ///
+    /// **Declare `false` when unsure.** A node wrongly claiming to preserve
+    /// order makes the executor skip a sort that was needed, and the node
+    /// downstream then reads a set that merely looks ordered. That is a wrong
+    /// distribution with no error anywhere. A wrongly conservative node only
+    /// costs a sort.
+    pub preserves_sorting: bool,
 
     /// After this node runs, `p` still sums to 1 across the candidate set --
     /// so a downstream node that needs normalization does not force a second
@@ -72,8 +148,12 @@ pub struct Contract {
 
 impl Contract {
     /// Pointwise, order-independent, stateless, deterministic: the common case.
+    ///
+    /// Note `preserves_sorting: false`. The safe answer is the default, so a
+    /// node that does preserve order has to say so deliberately.
     pub const PURE: Self = Self {
-        requires_sorted: false,
+        sort: SortRequirement::None,
+        preserves_sorting: false,
         preserves_normalization: false,
         is_stateful: false,
         is_stochastic: false,
@@ -94,8 +174,9 @@ pub enum CostClass {
     /// Allocates and fills a candidate set. Every one of these is a `Split`
     /// (section 4.2), which is why the fan-out is explicit in the graph.
     Copy,
-    /// Orders the candidate set. Partial where a downstream `min_keep` bounds
-    /// it (section 6.5).
+    /// Orders the candidate set, for its own reasons rather than because the
+    /// executor inserted one. Sorts the executor inserts are counted from the
+    /// schedule, not from this.
     Sort,
     /// Triggers a forward pass on a scratch sequence (section 4.4).
     Decode,

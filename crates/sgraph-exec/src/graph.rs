@@ -52,7 +52,7 @@ use petgraph::graph::{DiGraph, NodeIndex as PetIndex};
 use sgraph_format::{Arity, SignalKind, Workflow};
 
 use crate::expand::{Endpoint, Expansion, FlatEdge, ScopedBinding, SubgraphResolver, expand};
-use crate::node::{CostClass, Node, NodeRole, PortSpec};
+use crate::node::{CostClass, Node, NodeRole, PortSpec, SortRequirement};
 use crate::params::{BindingError, NarrowedLiteral, ParamSpec};
 use crate::path::{InstancePath, PathError};
 use crate::registry::{BuildError, NodeRegistry};
@@ -311,6 +311,7 @@ pub struct CompiledNode {
     inputs: Vec<PortSource>,
     params: Vec<ParamPlan>,
     releases: Vec<PortSource>,
+    sort_before: SortRequirement,
 }
 
 impl CompiledNode {
@@ -341,6 +342,17 @@ impl CompiledNode {
         self.params.iter().find(|plan| plan.param == name)
     }
 
+    /// The sort the executor must perform on this node's candidate set before
+    /// running it, or [`SortRequirement::None`] where a predecessor already
+    /// left the set ordered enough (section 6.5).
+    ///
+    /// Sized to the largest demand along the run of nodes it will serve, not
+    /// just to this node's own, so one sort covers a whole stretch of the chain
+    /// rather than each node re-sorting for itself.
+    pub fn sort_before(&self) -> SortRequirement {
+        self.sort_before
+    }
+
     /// Outputs whose last reader is this node, so their buffers may go back to
     /// the pool once it has run (section 4.2).
     ///
@@ -367,6 +379,7 @@ impl fmt::Debug for CompiledNode {
             .field("inputs", &self.inputs)
             .field("params", &self.params)
             .field("releases", &self.releases)
+            .field("sort_before", &self.sort_before)
             .finish()
     }
 }
@@ -436,14 +449,30 @@ impl CompiledGraph {
         &self.nodes
     }
 
-    /// What one evaluation of this graph costs, aggregated from the declared
-    /// class of every node.
+    /// What one evaluation of this graph costs.
+    ///
+    /// Counts *operations*, not nodes, which is why sorts come from the
+    /// schedule rather than from anyone's declared class: a sort the executor
+    /// elided is not a cost, and one it inserted is, whether or not a node
+    /// wanted it.
     pub fn cost(&self) -> CostEstimate {
         let mut estimate = CostEstimate::default();
         for node in &self.nodes {
             estimate.add(node.node().declaration().cost_class);
+            if !node.sort_before.is_none() {
+                estimate.sorts += 1;
+            }
         }
         estimate
+    }
+
+    /// Every sort the executor will perform, with the node it runs before.
+    /// What section 5.1's meter reads to show where the cost is.
+    pub fn sorts(&self) -> impl Iterator<Item = (&CompiledNode, SortRequirement)> {
+        self.nodes
+            .iter()
+            .filter(|node| !node.sort_before.is_none())
+            .map(|node| (node, node.sort_before))
     }
 
     pub fn len(&self) -> usize {
@@ -1075,6 +1104,7 @@ fn assemble(
                 inputs,
                 params,
                 releases: Vec::new(),
+                sort_before: SortRequirement::None,
             })
         })
         .collect();
@@ -1087,6 +1117,7 @@ fn assemble(
         .collect();
 
     assign_releases(&mut nodes);
+    assign_sorts(&mut nodes);
 
     debug_assert!(
         nodes.iter().enumerate().all(|(position, node)| {
@@ -1129,4 +1160,87 @@ fn assign_releases(nodes: &mut [CompiledNode]) {
             nodes[at].releases.push(PortSource { node: producer, port });
         }
     }
+}
+
+/// Decides where the executor sorts, and how much (section 6.5).
+///
+/// Two passes over the evaluation order.
+///
+/// **Backwards, to size.** A node's demand is its own requirement merged with
+/// whatever its successor demands, but only while the order survives: a node
+/// that does not preserve sorting is where the chain stops, because nothing it
+/// emits is ordered anyway. This is what section 6.5 means by sizing a partial
+/// sort to the largest downstream `min_keep` -- one sort of 100 rather than a
+/// sort of 40 followed by another of 100.
+///
+/// Section 4.2's rule that a `dist` has exactly one consumer is what makes the
+/// walk well-defined: the dist path is a chain per branch, so "its successor"
+/// is a single node rather than a set.
+///
+/// **Forwards, to elide.** Track what each set actually guarantees and insert a
+/// sort only where the guarantee falls short. A node with no candidate input
+/// guarantees nothing, so a source's output starts unordered.
+fn assign_sorts(nodes: &mut [CompiledNode]) {
+    // Which node consumes each node's dist output, if any.
+    let mut consumer: Vec<Option<usize>> = vec![None; nodes.len()];
+    for (index, node) in nodes.iter().enumerate() {
+        for source in node.inputs.iter() {
+            if dist_port(nodes, source.node, source.port) {
+                consumer[source.node] = Some(index);
+            }
+        }
+    }
+
+    let mut demand: Vec<SortRequirement> = vec![SortRequirement::None; nodes.len()];
+    for index in (0..nodes.len()).rev() {
+        let own = nodes[index].node().declaration().contract.sort;
+        let inherited = match consumer[index] {
+            Some(next) if nodes[index].node().declaration().contract.preserves_sorting => {
+                demand[next]
+            }
+            _ => SortRequirement::None,
+        };
+        demand[index] = own.merge(inherited);
+    }
+
+    let mut guarantee: Vec<SortRequirement> = vec![SortRequirement::None; nodes.len()];
+    for index in 0..nodes.len() {
+        let contract = nodes[index].node().declaration().contract;
+
+        // What this node receives: the weakest guarantee across its candidate
+        // inputs, and nothing at all if it has none.
+        let mut incoming: Option<SortRequirement> = None;
+        for source in nodes[index].inputs.iter() {
+            if !dist_port(nodes, source.node, source.port) {
+                continue;
+            }
+            let from = guarantee[source.node];
+            incoming = Some(match incoming {
+                Some(current) if current.satisfies(from) => from,
+                Some(current) => current,
+                None => from,
+            });
+        }
+        let incoming = incoming.unwrap_or(SortRequirement::None);
+
+        // Insert at the node that actually requires order, not at the first
+        // one the demand reached. A sort placed earlier is correct but wasteful:
+        // a gate in between may have thrown most of the set away, and sorting
+        // what survives is cheaper than sorting what did not.
+        let own = contract.sort;
+        let sort_before =
+            if incoming.satisfies(own) { SortRequirement::None } else { demand[index] };
+        nodes[index].sort_before = sort_before;
+
+        let established = if sort_before.is_none() { incoming } else { sort_before };
+        guarantee[index] = if contract.preserves_sorting && !established.is_none() {
+            established
+        } else {
+            SortRequirement::None
+        };
+    }
+}
+
+fn dist_port(nodes: &[CompiledNode], node: usize, port: usize) -> bool {
+    nodes[node].node().ports().outputs()[port].kind == SignalKind::Dist
 }
