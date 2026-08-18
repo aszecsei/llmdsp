@@ -5,25 +5,17 @@
 //! first thing under test is section 9's standard for the format itself -- that
 //! the flat parameter case is a short graph rather than a ceremony.
 
+mod harness;
+
+use harness::{Run, args, compile, no_args, parse};
 use sgraph_exec::{
-    Backend, CompiledGraph, EvalError, FakeBackend, LogitsFor, NoSubgraphs, RequestParams,
-    RequestState, SampleMode, Signal, SignalPool, SortRequirement, compile_root, palette,
+    Candidate, CandidateSet, NoSubgraphs, SampleMode, SortRequirement, compile_root, palette,
 };
-use sgraph_format::{ResolvedArgs, Workflow};
 
-const N_VOCAB: usize = 32;
-
-fn parse(source: &str) -> Workflow {
-    serde_json::from_str(source).expect("workflow should parse")
-}
-
-fn compile(source: &str) -> CompiledGraph {
-    compile_root(&parse(source), &palette::registry(), &NoSubgraphs)
-        .unwrap_or_else(|errors| panic!("should compile, got {errors:#?}"))
-}
+const N_VOCAB: usize = harness::N_VOCAB;
 
 /// Section 9: "the flat parameter case must be a three-node graph, not a
-/// ceremony". Four here, because sampling is its own node.
+/// ceremony". Five here, because sampling and the sink are their own nodes.
 const FLAT: &str = r#"{
   "schema_version": 1,
   "arguments": [
@@ -45,96 +37,6 @@ const FLAT: &str = r#"{
     { "from": { "node": "pick", "port": "out" },   "to": { "node": "out",  "port": "in" } }
   ]
 }"#;
-
-/// Runs one evaluation of a compiled graph, the way the executor will.
-struct Run {
-    graph: CompiledGraph,
-    state: RequestState,
-    params: RequestParams,
-    pool: SignalPool,
-    backend: FakeBackend,
-    outputs: Vec<Vec<Signal>>,
-}
-
-impl Run {
-    fn new(source: &str, seed: u64, args: &ResolvedArgs) -> Self {
-        let graph = compile(source);
-        let mut backend = FakeBackend::new(N_VOCAB);
-        let live = backend.live();
-        backend
-            .decode(live, &[1, 2], LogitsFor::Last)
-            .expect("the executor decodes first");
-
-        Self {
-            state: graph.request_state(seed),
-            params: graph.resolve_params(args).expect("arguments resolve"),
-            pool: SignalPool::new(N_VOCAB),
-            outputs: vec![Vec::new(); graph.len()],
-            graph,
-            backend,
-        }
-    }
-
-    /// One pass over the graph in evaluation order, with the sort and parameter
-    /// steps the executor owes each node.
-    fn evaluate(&mut self) -> Result<(), EvalError> {
-        for index in 0..self.graph.len() {
-            let node = &self.graph.nodes()[index];
-
-            let sort = node.sort_before();
-            if !sort.is_none() {
-                let handle =
-                    self.outputs[node.inputs()[0].node][node.inputs()[0].port].expect_dist();
-                let keep = match sort {
-                    SortRequirement::Top(k) => Some(k),
-                    _ => None,
-                };
-                self.pool.dist_mut(handle).sort_descending(keep);
-            }
-
-            self.params.refresh(&self.graph, index, &self.outputs)?;
-
-            let inputs: Vec<Signal> = node
-                .inputs()
-                .iter()
-                .map(|source| self.outputs[source.node][source.port])
-                .collect();
-
-            let mut emitted = Vec::new();
-            let slot = self.state.index_of(node.path()).expect("registered");
-            self.state.apply(
-                slot,
-                node.node(),
-                &mut self.pool,
-                &mut self.backend,
-                &inputs,
-                self.params.values(index),
-                &mut emitted,
-            )?;
-            self.outputs[index] = emitted;
-        }
-        Ok(())
-    }
-
-    /// What the root `Output` was handed, which is what the executor commits.
-    fn committed(&self) -> Vec<i32> {
-        let sink = self.graph.len() - 1;
-        let source = self.graph.nodes()[sink].inputs()[0];
-        let handle = self.outputs[source.node][source.port].expect_token_seq();
-        self.pool.token_seq(handle).to_vec()
-    }
-}
-
-fn no_args() -> ResolvedArgs {
-    ResolvedArgs::new()
-}
-
-fn args(pairs: &[(&str, f64)]) -> ResolvedArgs {
-    pairs
-        .iter()
-        .map(|(name, value)| (name.to_string(), *value))
-        .collect()
-}
 
 // ------------------------------------------------------------ the flat case
 
@@ -221,13 +123,13 @@ fn softmax_produces_a_distribution_that_sums_to_one() {
 fn softmax_survives_a_logit_large_enough_to_overflow_exp() {
     // Subtracting the peak first is the standard guard, and without it a logit
     // near 90 turns the whole distribution into NaN in f32.
-    let mut set = sgraph_exec::CandidateSet::default();
-    set.entries.push(sgraph_exec::Candidate {
+    let mut set = CandidateSet::default();
+    set.entries.push(Candidate {
         id: 0,
         logit: 200.0,
         p: 0.0,
     });
-    set.entries.push(sgraph_exec::Candidate {
+    set.entries.push(Candidate {
         id: 1,
         logit: 199.0,
         p: 0.0,
@@ -244,7 +146,7 @@ fn softmax_survives_a_logit_large_enough_to_overflow_exp() {
 fn normalizing_an_empty_set_does_not_claim_it_is_a_distribution() {
     // There is no distribution over nothing, and saying otherwise would let a
     // gate downstream divide by a total of zero.
-    let mut set = sgraph_exec::CandidateSet::default();
+    let mut set = CandidateSet::default();
     set.normalize();
     assert!(!set.normalized);
 }

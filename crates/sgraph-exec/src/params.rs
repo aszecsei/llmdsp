@@ -55,6 +55,10 @@ pub enum ParamType {
         default: &'static str,
         variants: &'static [&'static str],
     },
+    /// A token-keyed map of offsets. Structural: no signal carries a map, and
+    /// nothing per-evaluation would know what to do with one.
+    TokenMap,
+
     /// Names something the *workflow* declares -- an input, an output, or an
     /// argument.
     ///
@@ -106,7 +110,7 @@ impl ParamType {
             ParamType::Float { default, .. } => Some(default),
             ParamType::Int { default, .. } => Some(default as f64),
             ParamType::Bool { default } => Some(if default { 1.0 } else { 0.0 }),
-            ParamType::Choice { .. } | ParamType::Reference { .. } => None,
+            ParamType::Choice { .. } | ParamType::Reference { .. } | ParamType::TokenMap => None,
         }
     }
 }
@@ -168,7 +172,9 @@ impl ParamSpec {
                     Err(ParamError::NotABool { value })
                 }
             }
-            ParamType::Choice { .. } | ParamType::Reference { .. } => Err(ParamError::NotDynamic),
+            ParamType::Choice { .. } | ParamType::Reference { .. } | ParamType::TokenMap => {
+                Err(ParamError::NotDynamic)
+            }
         }
     }
 }
@@ -288,6 +294,12 @@ pub enum BindingError {
     #[error("expected the name of a declared {space}, got {found}")]
     NotAName { space: &'static str, found: String },
 
+    #[error("expected a map from token id to offset, got {found}")]
+    NotAMap { found: String },
+
+    #[error("this parameter takes a map, so it must be bound; nothing binds it")]
+    MapUnbound,
+
     #[error("this workflow declares no {space} named {name:?}; it declares: {declared}")]
     UnknownName {
         space: &'static str,
@@ -341,6 +353,8 @@ pub enum NarrowedLiteral<'a> {
     /// Text that is syntactically a name. Whether the workflow declares it is
     /// checked by the loader, which is the only place that knows.
     Reference(&'a str, NameSpace),
+    /// A token-keyed map, already validated key by key at parse time.
+    Map(&'a sgraph_format::TokenMap),
 }
 
 impl ParamSpec {
@@ -348,13 +362,24 @@ impl ParamSpec {
     pub fn range(&self) -> Option<Range> {
         match self.ty {
             ParamType::Float { range, .. } | ParamType::Int { range, .. } => Some(range),
-            ParamType::Bool { .. } | ParamType::Choice { .. } | ParamType::Reference { .. } => None,
+            ParamType::Bool { .. }
+            | ParamType::Choice { .. }
+            | ParamType::Reference { .. }
+            | ParamType::TokenMap => None,
         }
     }
 
     /// Narrows a literal to this parameter's declared type.
     pub fn narrow<'a>(&self, value: &'a LiteralValue) -> Result<NarrowedLiteral<'a>, BindingError> {
         match self.ty {
+            ParamType::TokenMap => {
+                value
+                    .as_map()
+                    .map(NarrowedLiteral::Map)
+                    .ok_or_else(|| BindingError::NotAMap {
+                        found: value.describe(),
+                    })
+            }
             ParamType::Reference { space } => {
                 let Some(text) = value.as_text() else {
                     return Err(BindingError::NotAName {

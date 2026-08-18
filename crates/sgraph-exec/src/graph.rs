@@ -992,7 +992,11 @@ fn resolve_bindings(
                     }
                     Some(ScopedBinding::Literal(value)) => match spec.narrow(value) {
                         Ok(NarrowedLiteral::Number(number)) => ParamBinding::Literal(number),
-                        Ok(NarrowedLiteral::Variant(_) | NarrowedLiteral::Reference(..)) => {
+                        Ok(
+                            NarrowedLiteral::Variant(_)
+                            | NarrowedLiteral::Reference(..)
+                            | NarrowedLiteral::Map(_),
+                        ) => {
                             unreachable!("a dynamic parameter narrows to a number")
                         }
                         Err(source) => {
@@ -1402,7 +1406,7 @@ fn assign_sorts(nodes: &mut [CompiledNode]) {
 
     let mut demand: Vec<SortRequirement> = vec![SortRequirement::None; nodes.len()];
     for index in (0..nodes.len()).rev() {
-        let own = nodes[index].node().declaration().contract.sort;
+        let own = effective_sort(&nodes[index]);
         let inherited = match consumer[index] {
             Some(next) if nodes[index].node().declaration().contract.preserves_sorting => {
                 demand[next]
@@ -1436,7 +1440,7 @@ fn assign_sorts(nodes: &mut [CompiledNode]) {
         // one the demand reached. A sort placed earlier is correct but wasteful:
         // a gate in between may have thrown most of the set away, and sorting
         // what survives is cheaper than sorting what did not.
-        let own = contract.sort;
+        let own = effective_sort(&nodes[index]);
         let sort_before = if incoming.satisfies(own) {
             SortRequirement::None
         } else {
@@ -1454,6 +1458,32 @@ fn assign_sorts(nodes: &mut [CompiledNode]) {
         } else {
             SortRequirement::None
         };
+    }
+}
+
+/// What this node actually needs, given how its sizing parameter was bound.
+///
+/// A declared size is an upper bound. Where a literal pins the value the load
+/// knows it exactly, so `Top-K` at 40 asks for 40 rather than for its range
+/// maximum. Anything else -- an argument, an edge -- is not known until the
+/// request or the token, and the bound stands.
+fn effective_sort(node: &CompiledNode) -> SortRequirement {
+    let contract = node.node().declaration().contract;
+    let Some(param) = contract.sort_param else {
+        return contract.sort;
+    };
+    let Some(ParamBinding::Literal(value)) = node.param(param).map(|plan| &plan.binding) else {
+        return contract.sort;
+    };
+
+    let asked = (*value).max(0.0) as usize;
+    match contract.sort {
+        // Never widened past the declared bound: the parameter was range
+        // checked at load, so this only guards against a declaration whose
+        // bound and range disagree.
+        SortRequirement::Top(bound) => SortRequirement::Top(asked.min(bound)),
+        SortRequirement::Bottom(bound) => SortRequirement::Bottom(asked.min(bound)),
+        other => other,
     }
 }
 

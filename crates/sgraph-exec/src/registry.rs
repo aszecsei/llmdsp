@@ -38,6 +38,7 @@ pub struct NodeConfig<'a> {
     path: &'a InstancePath,
     choices: BTreeMap<&'static str, &'static str>,
     references: BTreeMap<&'static str, String>,
+    maps: BTreeMap<&'static str, sgraph_format::TokenMap>,
 }
 
 impl<'a> NodeConfig<'a> {
@@ -47,6 +48,7 @@ impl<'a> NodeConfig<'a> {
             path,
             choices: BTreeMap::new(),
             references: BTreeMap::new(),
+            maps: BTreeMap::new(),
         }
     }
 
@@ -80,11 +82,11 @@ impl<'a> NodeConfig<'a> {
                 self.fix_choice(spec.name, declared);
                 Ok(())
             }
-            NarrowedLiteral::Number(_) | NarrowedLiteral::Reference(..) => {
-                Err(BindingError::NotANumber {
-                    text: variant.to_string(),
-                })
-            }
+            NarrowedLiteral::Number(_)
+            | NarrowedLiteral::Reference(..)
+            | NarrowedLiteral::Map(_) => Err(BindingError::NotANumber {
+                text: variant.to_string(),
+            }),
         }
     }
 
@@ -100,6 +102,21 @@ impl<'a> NodeConfig<'a> {
     /// it, since only the loader can.
     pub fn fix_reference(&mut self, param: &'static str, name: impl Into<String>) {
         self.references.insert(param, name.into());
+    }
+
+    /// Stores an already-validated map. Its keys were checked as token ids
+    /// when the workflow was parsed, which is the only place that can produce
+    /// a message naming the offending key.
+    pub fn fix_map(&mut self, param: &'static str, map: sgraph_format::TokenMap) {
+        self.maps.insert(param, map);
+    }
+
+    /// The map a parameter binds, or an empty one where nothing bound it --
+    /// which for an offset map is the identity rather than a missing value.
+    pub fn map(&self, param: &str) -> &sgraph_format::TokenMap {
+        static EMPTY: std::sync::LazyLock<sgraph_format::TokenMap> =
+            std::sync::LazyLock::new(sgraph_format::TokenMap::new);
+        self.maps.get(param).unwrap_or(&EMPTY)
     }
 
     /// The declared name a reference parameter binds.

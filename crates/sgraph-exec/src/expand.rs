@@ -404,6 +404,7 @@ impl<R: SubgraphResolver> Expander<'_, R> {
                         }
                     }
                 }
+                Ok(NarrowedLiteral::Map(map)) => config.fix_map(spec.name, map.clone()),
                 Ok(NarrowedLiteral::Number(_)) => {
                     unreachable!("a structural parameter never narrows to a number")
                 }

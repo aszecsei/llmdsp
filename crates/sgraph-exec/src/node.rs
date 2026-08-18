@@ -110,7 +110,22 @@ pub struct Contract {
     /// How much order the node needs to do its job. The executor inserts a sort
     /// where this demands one and elides it where a predecessor already
     /// established the invariant (section 6.5).
+    ///
+    /// A size here is the *upper bound*: what the node might ask for at its
+    /// parameter's widest. See [`sort_param`](Contract::sort_param) for how an
+    /// instance narrows it.
     pub sort: SortRequirement,
+
+    /// The parameter that decides how much of the set this node really needs.
+    ///
+    /// Without this a gate is stuck declaring its range maximum, and `Top-K`
+    /// with a range up to the vocabulary would demand what is effectively a
+    /// full sort -- making the whole schedule moot for the most common gate.
+    /// Where the parameter is bound to a *literal*, the load knows the answer
+    /// exactly and narrows `sort` to it. Where it is bound to an argument or
+    /// driven by an edge, the value is not known until the request or the
+    /// token, so the declared bound stands and the sort is conservatively wide.
+    pub sort_param: Option<&'static str>,
 
     /// Whether a sorted candidate set is *still* sorted after this node runs.
     ///
@@ -154,6 +169,7 @@ impl Contract {
     /// node that does preserve order has to say so deliberately.
     pub const PURE: Self = Self {
         sort: SortRequirement::None,
+        sort_param: None,
         preserves_sorting: false,
         preserves_normalization: false,
         is_stateful: false,
@@ -452,9 +468,9 @@ impl NodeDeclaration {
                 ParamType::Int { default, range } => {
                     check_default_in_range(type_name, spec.name, default as f64, range)
                 }
-                // A reference declares no default and no range: what it may
-                // name comes from the workflow, not from here.
-                ParamType::Bool { .. } | ParamType::Reference { .. } => {}
+                // A reference or a map declares no default and no range:
+                // what it may carry comes from the workflow, not from here.
+                ParamType::Bool { .. } | ParamType::Reference { .. } | ParamType::TokenMap => {}
                 ParamType::Choice { default, variants } => {
                     assert!(
                         !variants.is_empty(),

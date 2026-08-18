@@ -32,6 +32,14 @@ const LIVE: SeqId = 0;
 const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
 const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
 
+/// SplitMix64's finalizer: every output bit depends on every input bit, which
+/// is what the FNV accumulator alone does not give.
+fn avalanche(mut z: u64) -> u64 {
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^ (z >> 31)
+}
+
 pub struct FakeBackend {
     capabilities: Capabilities,
     sequences: BTreeMap<SeqId, Vec<TokenId>>,
@@ -121,11 +129,13 @@ impl FakeBackend {
             hash = hash.wrapping_mul(FNV_PRIME);
         }
         for token in 0..self.capabilities.n_vocab {
-            let mut mixed = hash ^ (token as u64);
-            mixed = mixed.wrapping_mul(FNV_PRIME);
-            // Spread over roughly [-8, 8), which is the range real logits
-            // occupy closely enough for a graph to be exercised.
-            out.push(((mixed >> 40) as f32) / 1024.0 - 8.0);
+            // Avalanche before sampling the high bits. FNV alone does not carry
+            // a difference in the low bits all the way up, so mixing the token
+            // in with a single multiply produced 32 logits agreeing to five
+            // decimal places -- a uniform distribution, against which every
+            // gate keeps everything and no test of one means anything.
+            let spread = avalanche(hash ^ (token as u64));
+            out.push(((spread >> 40) as f32) / 1_048_576.0 - 8.0);
         }
     }
 }

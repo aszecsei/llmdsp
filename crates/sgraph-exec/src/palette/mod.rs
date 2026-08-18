@@ -21,11 +21,17 @@
 //!   stream with no checkpoint slot would survive a discarded speculation.
 
 mod amplitude;
+mod fields;
+mod gates;
+mod history;
 mod mixing;
 mod sampling;
 mod sources;
 
 pub use amplitude::{SOFTMAX, TEMPERATURE};
+pub use fields::{APPLY, BIAS_FIELD, OnEmpty, PENALTY_FIELD};
+pub use gates::{MIN_P, TOP_K, TOP_P};
+pub use history::{ACCEPT_HISTORY, MULTI_TOKEN_SOURCE};
 pub use mixing::SPLIT;
 pub use sampling::{SAMPLE, SampleMode};
 pub use sources::{ARGUMENT, CONSTANT, INPUT, LOGITS, OUTPUT};
@@ -48,6 +54,14 @@ pub fn declarations() -> Vec<&'static NodeDeclaration> {
         &SOFTMAX,
         &SPLIT,
         &SAMPLE,
+        &TOP_K,
+        &TOP_P,
+        &MIN_P,
+        &BIAS_FIELD,
+        &PENALTY_FIELD,
+        &APPLY,
+        &ACCEPT_HISTORY,
+        &MULTI_TOKEN_SOURCE,
     ]
 }
 

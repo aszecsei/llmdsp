@@ -1,0 +1,145 @@
+//! One evaluation of a compiled graph, driven the way the executor will drive
+//! it (step 7).
+//!
+//! Not the executor: there is no commit path, no stall guard, no decode loop.
+//! It is the smallest thing that can run a graph, so palette tests can assert
+//! on what a node actually computed rather than only on what it declared.
+
+#![allow(dead_code)]
+
+use sgraph_exec::{
+    Backend, CandidateSet, CompiledGraph, EvalError, FakeBackend, LogitsFor, NoSubgraphs,
+    RequestParams, RequestState, Signal, SignalPool, SortRequirement, TokenId, compile_root,
+    palette,
+};
+use sgraph_format::{ResolvedArgs, Workflow};
+
+pub const N_VOCAB: usize = 32;
+
+pub fn parse(source: &str) -> Workflow {
+    serde_json::from_str(source).expect("workflow should parse")
+}
+
+pub fn compile(source: &str) -> CompiledGraph {
+    compile_root(&parse(source), &palette::registry(), &NoSubgraphs)
+        .unwrap_or_else(|errors| panic!("should compile, got {errors:#?}"))
+}
+
+pub fn no_args() -> ResolvedArgs {
+    ResolvedArgs::new()
+}
+
+pub fn args(pairs: &[(&str, f64)]) -> ResolvedArgs {
+    pairs
+        .iter()
+        .map(|(name, value)| (name.to_string(), *value))
+        .collect()
+}
+
+pub struct Run {
+    pub graph: CompiledGraph,
+    pub state: RequestState,
+    pub params: RequestParams,
+    pub pool: SignalPool,
+    pub backend: FakeBackend,
+    pub outputs: Vec<Vec<Signal>>,
+}
+
+impl Run {
+    pub fn new(source: &str, seed: u64, args: &ResolvedArgs) -> Self {
+        let graph = compile(source);
+        let mut backend = FakeBackend::new(N_VOCAB);
+        let live = backend.live();
+        backend
+            .decode(live, &[1, 2], LogitsFor::Last)
+            .expect("the executor decodes before the graph runs");
+
+        Self {
+            state: graph.request_state(seed),
+            params: graph.resolve_params(args).expect("arguments resolve"),
+            pool: SignalPool::new(N_VOCAB),
+            outputs: vec![Vec::new(); graph.len()],
+            graph,
+            backend,
+        }
+    }
+
+    /// One pass over the graph in evaluation order, with the sort and parameter
+    /// steps the executor owes each node.
+    pub fn evaluate(&mut self) -> Result<(), EvalError> {
+        for index in 0..self.graph.len() {
+            let node = &self.graph.nodes()[index];
+
+            let sort = node.sort_before();
+            if !sort.is_none() {
+                let source = node.inputs()[0];
+                let handle = self.outputs[source.node][source.port].expect_dist();
+                let keep = match sort {
+                    SortRequirement::Top(k) => Some(k),
+                    _ => None,
+                };
+                self.pool.dist_mut(handle).sort_descending(keep);
+            }
+
+            self.params.refresh(&self.graph, index, &self.outputs)?;
+
+            let inputs: Vec<Signal> = node
+                .inputs()
+                .iter()
+                .map(|source| self.outputs[source.node][source.port])
+                .collect();
+
+            let mut emitted = Vec::new();
+            let slot = self.state.index_of(node.path()).expect("registered");
+            self.state.apply(
+                slot,
+                node.node(),
+                &mut self.pool,
+                &mut self.backend,
+                &inputs,
+                self.params.values(index),
+                &mut emitted,
+            )?;
+            self.outputs[index] = emitted;
+        }
+        Ok(())
+    }
+
+    /// Fires `accept` across every stateful node, as commit does.
+    pub fn commit(&mut self, tokens: &[TokenId]) {
+        for node in self.graph.nodes() {
+            if !node.node().declaration().contract.is_stateful {
+                continue;
+            }
+            let slot = self.state.index_of(node.path()).expect("registered");
+            self.state.accept(slot, node.node(), tokens);
+        }
+    }
+
+    fn index_of(&self, id: &str) -> usize {
+        self.graph
+            .nodes()
+            .iter()
+            .position(|node| node.path().as_str() == id)
+            .unwrap_or_else(|| panic!("no node named {id:?}"))
+    }
+
+    /// The candidate set a node emitted.
+    pub fn set_at(&self, id: &str) -> &CandidateSet {
+        let index = self.index_of(id);
+        self.pool.dist(self.outputs[index][0].expect_dist())
+    }
+
+    /// The row the backend produced, before any node touched it.
+    pub fn logits_row(&self) -> Vec<f32> {
+        self.backend.logits(0).to_vec()
+    }
+
+    /// What the root `Output` was handed, which is what the executor commits.
+    pub fn committed(&self) -> Vec<TokenId> {
+        let sink = self.graph.len() - 1;
+        let source = self.graph.nodes()[sink].inputs()[0];
+        let handle = self.outputs[source.node][source.port].expect_token_seq();
+        self.pool.token_seq(handle).to_vec()
+    }
+}
