@@ -8,7 +8,7 @@
 #![allow(dead_code)]
 
 use sgraph_exec::{
-    Backend, CandidateSet, CompiledGraph, EvalError, FakeBackend, LogitsFor, NoSubgraphs,
+    Backend, CandidateSet, CompiledGraph, EvalError, FakeBackend, LogitsFor, NoSubgraphs, NodeRole,
     RequestParams, RequestState, Signal, SignalPool, SortRequirement, TokenId, compile_root,
     palette,
 };
@@ -130,14 +130,44 @@ impl Run {
         self.pool.dist(self.outputs[index][0].expect_dist())
     }
 
+    /// Pins the distribution the source will read.
+    ///
+    /// Resets the sequence and decodes the prefix again, so the row the graph
+    /// sees is the scripted one rather than whatever the constructor produced.
+    pub fn script(&mut self, prefix: &[TokenId], logits: Vec<f32>) {
+        self.backend.script(prefix, logits);
+        let live = self.backend.live();
+        self.backend
+            .truncate(live, 0)
+            .expect("the live sequence exists");
+        self.backend
+            .decode(live, prefix, LogitsFor::Last)
+            .expect("decodes");
+    }
+
+    /// The scalar a node emitted.
+    pub fn scalar_at(&self, id: &str) -> f32 {
+        let index = self.index_of(id);
+        self.outputs[index][0].expect_scalar()
+    }
+
     /// The row the backend produced, before any node touched it.
     pub fn logits_row(&self) -> Vec<f32> {
         self.backend.logits(0).to_vec()
     }
 
     /// What the root `Output` was handed, which is what the executor commits.
+    ///
+    /// Found by role rather than by position: the sink is not always last in
+    /// evaluation order, since a probe reading the same set is ordered around
+    /// the writer rather than around the sink.
     pub fn committed(&self) -> Vec<TokenId> {
-        let sink = self.graph.len() - 1;
+        let sink = self
+            .graph
+            .nodes()
+            .iter()
+            .position(|node| node.node().declaration().role == NodeRole::Output)
+            .expect("a root-conforming graph has an Output");
         let source = self.graph.nodes()[sink].inputs()[0];
         let handle = self.outputs[source.node][source.port].expect_token_seq();
         self.pool.token_seq(handle).to_vec()

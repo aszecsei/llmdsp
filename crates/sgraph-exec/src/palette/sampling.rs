@@ -56,7 +56,10 @@ pub static SAMPLE: NodeDeclaration = NodeDeclaration {
 };
 
 static SAMPLE_PORTS: Ports = Ports::fixed(
-    &[PortSpec::new(
+    // Reads: a draw does not change the set. Declaring it as a writer would
+    // force a Split before any probe measuring the same set, which is exactly
+    // the shape Mirostat needs.
+    &[PortSpec::reads(
         "in",
         SignalKind::Dist,
         "Candidates to draw from.",
