@@ -18,8 +18,18 @@
 //! That split is why [`ParamValues`] carries only dynamic parameters. A node
 //! reading a choice reads its own field, which means the match is exhaustive at
 //! compile time rather than a string comparison per token.
+//!
+//! # Narrowing text to a variant
+//!
+//! A binding may carry arbitrary text; a `choice` parameter accepts only its
+//! declared variants. [`choice_param!`](crate::choice_param) generates the Rust
+//! enum *and* the declared variant list from one source, so the two cannot
+//! drift apart, and `from_variant` is the only crossing from text into the
+//! enum. A node then matches exhaustively over a real type instead of comparing
+//! strings with an `unreachable!` arm for the case where its declaration grew a
+//! variant the node never handled.
 
-use sgraph_format::Range;
+use sgraph_format::{LiteralValue, Range};
 
 // ---------------------------------------------------------------- declared
 
@@ -121,6 +131,185 @@ fn in_range(value: f64, range: Range) -> Result<(), ParamError> {
         Ok(())
     } else {
         Err(ParamError::OutOfRange { value, min: range.min, max: range.max })
+    }
+}
+
+// -------------------------------------------------------------- narrowing
+
+/// A closed set of variant names, paired with the Rust type representing them.
+/// Implemented only by [`choice_param!`](crate::choice_param).
+pub trait ChoiceParam: Sized + Copy + 'static {
+    const VARIANTS: &'static [&'static str];
+
+    /// The only crossing from arbitrary text into the enum.
+    fn from_variant(variant: &str) -> Option<Self>;
+
+    fn as_variant(self) -> &'static str;
+}
+
+/// Declares a `choice` parameter's variants once, as both a Rust enum and the
+/// `&'static [&'static str]` a [`ParamSpec`] carries.
+///
+/// One source for both is the point. Written separately, a declaration that
+/// gained a variant its factory never handled would compile fine and panic on
+/// the first workflow that used it.
+///
+/// ```
+/// use sgraph_exec::choice_param;
+///
+/// choice_param! {
+///     /// What to do when the candidate set is empty (section 4.3).
+///     pub enum OnEmpty {
+///         Error => "error",
+///         Ignore => "ignore",
+///         KeepTop1 => "keep_top_1",
+///     }
+/// }
+///
+/// assert_eq!(OnEmpty::VARIANTS, ["error", "ignore", "keep_top_1"]);
+/// assert_eq!(OnEmpty::parse_variant("keep_top_1"), Some(OnEmpty::KeepTop1));
+/// assert_eq!(OnEmpty::parse_variant("keep_top1"), None);
+/// assert_eq!(OnEmpty::Error.variant(), "error");
+/// ```
+#[macro_export]
+macro_rules! choice_param {
+    (
+        $(#[$meta:meta])*
+        $vis:vis enum $name:ident {
+            $( $(#[$variant_meta:meta])* $variant:ident => $text:literal ),+ $(,)?
+        }
+    ) => {
+        $(#[$meta])*
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        $vis enum $name {
+            $( $(#[$variant_meta])* $variant ),+
+        }
+
+        impl $name {
+            /// Every declared variant, in declaration order. Usable in the
+            /// `const` initializer of a `ParamSpec`.
+            pub const VARIANTS: &'static [&'static str] = &[ $($text),+ ];
+
+            /// The text this variant is written as. `const`, so a declaration
+            /// can name its own default without repeating the string.
+            pub const fn variant(self) -> &'static str {
+                match self {
+                    $( $name::$variant => $text, )+
+                }
+            }
+
+            pub fn parse_variant(variant: &str) -> Option<Self> {
+                match variant {
+                    $( $text => Some($name::$variant), )+
+                    _ => None,
+                }
+            }
+        }
+
+        impl $crate::params::ChoiceParam for $name {
+            const VARIANTS: &'static [&'static str] = $name::VARIANTS;
+
+            fn from_variant(variant: &str) -> Option<Self> {
+                $name::parse_variant(variant)
+            }
+
+            fn as_variant(self) -> &'static str {
+                self.variant()
+            }
+        }
+    };
+}
+
+// --------------------------------------------------------------- bindings
+
+/// Why a parameter binding written in a workflow cannot be honoured.
+///
+/// Separate from the node and parameter it applies to, so the check has one
+/// implementation and the caller supplies the identity.
+#[derive(Debug, Clone, thiserror::Error, PartialEq)]
+pub enum BindingError {
+    #[error("this node has no such parameter; it declares: {available}")]
+    UnknownParam { available: String },
+
+    #[error("expected one of its declared variants ({variants}), got {found}")]
+    NotAVariant { found: String, variants: String },
+
+    #[error("{variant:?} is not one of its declared variants ({variants})")]
+    UnknownVariant { variant: String, variants: String },
+
+    #[error("expected a number, got the text {text:?}; only a choice parameter takes text")]
+    NotANumber { text: String },
+
+    #[error("a choice parameter cannot come from an argument, because arguments are numeric")]
+    ChoiceFromArgument,
+
+    #[error("{0}")]
+    Value(#[from] ParamError),
+
+    #[error("argument {argument:?} is not declared by this workflow; it declares: {declared}")]
+    UnknownArgument { argument: String, declared: String },
+
+    #[error(
+        "argument {argument:?} ranges over [{argument_min}, {argument_max}], wider than the \
+         parameter's [{param_min}, {param_max}]; a request could otherwise supply a value this \
+         parameter rejects"
+    )]
+    RangeNotContained {
+        argument: String,
+        argument_min: f64,
+        argument_max: f64,
+        param_min: f64,
+        param_max: f64,
+    },
+}
+
+/// A literal that has been checked against the parameter it binds.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum NarrowedLiteral {
+    Number(f64),
+    /// Borrowed from the *declaration*, not from the workflow text, so every
+    /// later comparison is against a value that provably came from the closed
+    /// set.
+    Variant(&'static str),
+}
+
+impl ParamSpec {
+    /// The range this parameter validates against, if it declares one.
+    pub fn range(&self) -> Option<Range> {
+        match self.ty {
+            ParamType::Float { range, .. } | ParamType::Int { range, .. } => Some(range),
+            ParamType::Bool { .. } | ParamType::Choice { .. } => None,
+        }
+    }
+
+    /// Narrows a literal to this parameter's declared type.
+    pub fn narrow(&self, value: &LiteralValue) -> Result<NarrowedLiteral, BindingError> {
+        match self.ty {
+            ParamType::Choice { variants, .. } => {
+                let Some(text) = value.as_text() else {
+                    return Err(BindingError::NotAVariant {
+                        found: value.describe(),
+                        variants: variants.join(", "),
+                    });
+                };
+                variants
+                    .iter()
+                    .find(|candidate| **candidate == text)
+                    .map(|declared| NarrowedLiteral::Variant(declared))
+                    .ok_or_else(|| BindingError::UnknownVariant {
+                        variant: text.to_string(),
+                        variants: variants.join(", "),
+                    })
+            }
+            _ => {
+                let Some(number) = value.as_f64() else {
+                    let text = value.as_text().unwrap_or_default().to_string();
+                    return Err(BindingError::NotANumber { text });
+                };
+                self.check(number)?;
+                Ok(NarrowedLiteral::Number(number))
+            }
+        }
     }
 }
 

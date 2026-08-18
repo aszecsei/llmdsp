@@ -14,14 +14,17 @@ pub mod state;
 pub mod stream_key;
 
 pub use graph::{
-    CompiledGraph, CompiledNode, LoadError, Loaded, LoadedNode, ParamSource, PortSource, compile,
-    compile_root, load, load_root,
+    CompiledGraph, CompiledNode, LoadError, Loaded, LoadedNode, ParamBinding, ParamPlan,
+    PortSource, compile, compile_root, load, load_root,
 };
 pub use node::{
     Contract, CostClass, EvalCtx, EvalError, Node, NodeCtx, NodeDeclaration, NodeFactory, NodeRole,
     Outputs, PortSpec, Ports,
 };
-pub use params::{ParamError, ParamSpec, ParamType, ParamValue, ParamValues};
+pub use params::{
+    BindingError, ChoiceParam, NarrowedLiteral, ParamError, ParamSpec, ParamType, ParamValue,
+    ParamValues,
+};
 pub use path::{InstancePath, PathError};
 pub use pool::{PoolStats, Recyclable, SignalPool};
 pub use registry::{BuildError, NodeConfig, NodeRegistry};

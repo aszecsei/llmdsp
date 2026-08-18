@@ -10,7 +10,8 @@ mod common;
 
 use common::registry;
 use sgraph_exec::{
-    CompiledGraph, LoadError, NodeRegistry, PortSource, compile, compile_root, load, load_root,
+    BindingError, CompiledGraph, LoadError, NodeRegistry, ParamBinding, ParamPlan, PortSource,
+    compile, compile_root, load, load_root,
 };
 use sgraph_format::{SignalKind, Workflow};
 
@@ -126,7 +127,11 @@ fn edges_resolve_to_the_ports_they_name() {
     let graph = compile_ok(STRAIGHT_CHAIN);
     let scale = &graph.nodes()[1];
     assert_eq!(scale.inputs(), [PortSource { node: 0, port: 0 }]);
-    assert!(scale.param_sources().is_empty());
+    // Nothing binds `factor`, so it plans to its declared default.
+    assert_eq!(
+        scale.params(),
+        [ParamPlan { param: "factor", binding: ParamBinding::Literal(1.0) }]
+    );
 }
 
 #[test]
@@ -325,10 +330,11 @@ fn an_edge_may_terminate_at_a_dynamic_parameter() {
         .iter()
         .find(|node| node.path().as_str() == "scale")
         .expect("declared");
-    assert_eq!(scale.param_sources().len(), 1);
-    assert_eq!(scale.param_sources()[0].param, "factor");
-    // Driving `factor` leaves nothing else to resolve on this node.
-    assert_eq!(scale.undriven_params().count(), 0);
+    let factor = scale.param("factor").expect("declared");
+    assert!(
+        matches!(factor.binding, ParamBinding::Edge(_)),
+        "an edge outranks everything else: {factor:?}"
+    );
 }
 
 #[test]
@@ -808,4 +814,231 @@ fn a_workflow_that_only_fails_conformance_still_loads_as_a_subgraph() {
         embedded.errors(),
         [LoadError::PortNotConnected { target: "scale.dist".to_string() }]
     );
+}
+
+// ---------------------------------------------------------------- bindings
+//
+// Section 4.5's three resolution modes, decided once at load. A `choice` is
+// structural and narrows text to a declared variant; everything else is
+// dynamic and resolves to a number.
+
+/// A chain whose gate takes an `on_empty` binding and whose scale takes a
+/// numeric one.
+fn bound_chain(gate_params: &str, scale_params: &str) -> String {
+    format!(
+        r#"{{
+      "schema_version": 1,
+      "arguments": [
+        {{ "name": "factor", "type": "float", "default": 1.0,
+           "range": {{ "min": 0.0, "max": 2.0 }} }},
+        {{ "name": "wide",   "type": "float", "default": 1.0,
+           "range": {{ "min": 0.0, "max": 99.0 }} }}
+      ],
+      "outputs": [ {{ "name": "out", "type": "token_seq" }} ],
+      "nodes": [
+        {{ "id": "src",   "type": "TestLogits" }},
+        {{ "id": "gate",  "type": "TestRequireNonEmpty"{gate_params} }},
+        {{ "id": "scale", "type": "TestScale"{scale_params} }},
+        {{ "id": "pick",  "type": "TestSample" }},
+        {{ "id": "out",   "type": "TestOutput" }}
+      ],
+      "edges": [
+        {{ "from": {{ "node": "src",   "port": "dist" }},  "to": {{ "node": "gate",  "port": "dist" }} }},
+        {{ "from": {{ "node": "gate",  "port": "dist" }},  "to": {{ "node": "scale", "port": "dist" }} }},
+        {{ "from": {{ "node": "scale", "port": "dist" }},  "to": {{ "node": "pick",  "port": "dist" }} }},
+        {{ "from": {{ "node": "pick",  "port": "token" }}, "to": {{ "node": "out",   "port": "in" }} }}
+      ]
+    }}"#
+    )
+}
+
+fn plan_for(graph: &CompiledGraph, node: &str, param: &str) -> ParamBinding {
+    graph
+        .nodes()
+        .iter()
+        .find(|compiled| compiled.path().as_str() == node)
+        .expect("declared")
+        .param(param)
+        .expect("declared")
+        .binding
+        .clone()
+}
+
+#[test]
+fn a_choice_parameter_is_bound_by_naming_one_of_its_variants() {
+    // The reason a binding admits text at all. Before this the mode could only
+    // be written as a magic number, which would put it in the content hash and
+    // on the Canvas node face as one.
+    let graph =
+        compile_ok(&bound_chain(r#", "params": { "on_empty": { "value": "ignore" } }"#, ""));
+    assert_eq!(graph.len(), 5);
+}
+
+#[test]
+fn a_choice_bound_to_an_undeclared_variant_lists_the_ones_that_exist() {
+    let found =
+        errors(&bound_chain(r#", "params": { "on_empty": { "value": "keep_top_1" } }"#, ""));
+    assert_eq!(found.len(), 1, "{found:#?}");
+    let LoadError::Binding { id, param, source } = &found[0] else {
+        panic!("expected a binding error, got {found:#?}");
+    };
+    assert_eq!((id.as_str(), param.as_str()), ("gate", "on_empty"));
+    assert_eq!(
+        *source,
+        BindingError::UnknownVariant {
+            variant: "keep_top_1".to_string(),
+            variants: "error, ignore".to_string(),
+        }
+    );
+}
+
+#[test]
+fn a_choice_cannot_be_bound_to_a_number() {
+    let found = errors(&bound_chain(r#", "params": { "on_empty": { "value": 1 } }"#, ""));
+    assert!(
+        found.iter().any(|e| matches!(
+            e,
+            LoadError::Binding { source: BindingError::NotAVariant { .. }, .. }
+        )),
+        "{found:#?}"
+    );
+}
+
+#[test]
+fn a_choice_cannot_be_bound_to_an_argument_because_arguments_are_numeric() {
+    let found = errors(&bound_chain(r#", "params": { "on_empty": { "$arg": "factor" } }"#, ""));
+    assert!(
+        found.iter().any(|e| matches!(
+            e,
+            LoadError::Binding { source: BindingError::ChoiceFromArgument, .. }
+        )),
+        "{found:#?}"
+    );
+}
+
+#[test]
+fn a_numeric_parameter_cannot_be_bound_to_text() {
+    let found = errors(&bound_chain("", r#", "params": { "factor": { "value": "loud" } }"#));
+    assert!(
+        found.iter().any(|e| matches!(
+            e,
+            LoadError::Binding { source: BindingError::NotANumber { .. }, .. }
+        )),
+        "{found:#?}"
+    );
+}
+
+#[test]
+fn a_literal_is_checked_against_the_parameters_range_at_load() {
+    // Not at the request that happens to use it: the value is written into the
+    // artifact, so the artifact is what is wrong.
+    let found = errors(&bound_chain("", r#", "params": { "factor": { "value": 99.0 } }"#));
+    assert!(
+        found.iter().any(|e| matches!(
+            e,
+            LoadError::Binding { source: BindingError::Value(_), .. }
+        )),
+        "{found:#?}"
+    );
+}
+
+#[test]
+fn an_unbound_parameter_plans_to_its_declared_default() {
+    let graph = compile_ok(&bound_chain("", ""));
+    assert_eq!(plan_for(&graph, "scale", "factor"), ParamBinding::Literal(1.0));
+}
+
+#[test]
+fn a_literal_binding_plans_to_that_value() {
+    let graph = compile_ok(&bound_chain("", r#", "params": { "factor": { "value": 1.5 } }"#));
+    assert_eq!(plan_for(&graph, "scale", "factor"), ParamBinding::Literal(1.5));
+}
+
+#[test]
+fn an_argument_binding_plans_to_the_argument() {
+    let graph = compile_ok(&bound_chain("", r#", "params": { "factor": { "$arg": "factor" } }"#));
+    assert_eq!(
+        plan_for(&graph, "scale", "factor"),
+        ParamBinding::Argument("factor".to_string())
+    );
+}
+
+#[test]
+fn an_argument_that_ranges_wider_than_the_parameter_fails_at_load() {
+    // Section 4.6's containment check, at the root rather than across a
+    // subgraph boundary: a request could otherwise supply a value the parameter
+    // rejects, and the failure would arrive per-request rather than per-file.
+    let found = errors(&bound_chain("", r#", "params": { "factor": { "$arg": "wide" } }"#));
+    assert!(
+        found.iter().any(|e| matches!(
+            e,
+            LoadError::Binding { source: BindingError::RangeNotContained { .. }, .. }
+        )),
+        "{found:#?}"
+    );
+}
+
+#[test]
+fn a_binding_to_an_undeclared_argument_lists_what_is_declared() {
+    let found = errors(&bound_chain("", r#", "params": { "factor": { "$arg": "nope" } }"#));
+    let Some(LoadError::Binding { source: BindingError::UnknownArgument { declared, .. }, .. }) =
+        found.first()
+    else {
+        panic!("expected an unknown-argument error, got {found:#?}");
+    };
+    assert_eq!(declared, "factor, wide");
+}
+
+#[test]
+fn a_binding_naming_no_parameter_is_reported_once() {
+    // Once, not twice: the structural pass skips it precisely so the binding
+    // pass can be the single place that reports it.
+    let found = errors(&bound_chain("", r#", "params": { "gain": { "value": 1.0 } }"#));
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert!(
+        matches!(
+            &found[0],
+            LoadError::Binding { param, source: BindingError::UnknownParam { .. }, .. }
+                if param == "gain"
+        ),
+        "{found:#?}"
+    );
+}
+
+#[test]
+fn an_edge_outranks_a_literal_written_alongside_it() {
+    // Section 4.5's precedence, and not an error: a workflow may carry a
+    // literal for a parameter an edge also drives, and the signal simply wins.
+    let source = r#"{
+      "schema_version": 1,
+      "outputs": [ { "name": "out", "type": "token_seq" } ],
+      "nodes": [
+        { "id": "src",   "type": "TestLogits" },
+        { "id": "knob",  "type": "TestRoll" },
+        { "id": "scale", "type": "TestScale", "params": { "factor": { "value": 1.5 } } },
+        { "id": "pick",  "type": "TestSample" },
+        { "id": "out",   "type": "TestOutput" }
+      ],
+      "edges": [
+        { "from": { "node": "src",   "port": "dist" },  "to": { "node": "scale", "port": "dist" } },
+        { "from": { "node": "knob",  "port": "value" }, "to": { "node": "scale", "port": "factor" } },
+        { "from": { "node": "scale", "port": "dist" },  "to": { "node": "pick",  "port": "dist" } },
+        { "from": { "node": "pick",  "port": "token" }, "to": { "node": "out",   "port": "in" } }
+      ]
+    }"#;
+    let graph = compile_ok(source);
+    assert!(matches!(plan_for(&graph, "scale", "factor"), ParamBinding::Edge(_)));
+}
+
+#[test]
+fn a_rejected_binding_falls_back_to_the_default_so_the_rest_still_compiles() {
+    // A bad binding stops the workflow running, not the rest of it being
+    // checked. Two independent faults here, and both are reported.
+    let source = bound_chain(
+        r#", "params": { "on_empty": { "value": "keep_top_1" } }"#,
+        r#", "params": { "factor": { "value": 99.0 } }"#,
+    );
+    let loaded = load_root(&parse(&source), &registry()).expect("nothing fatal");
+    assert_eq!(loaded.errors().len(), 2, "{:#?}", loaded.errors());
+    assert_eq!(loaded.nodes().len(), 5, "the graph is still fully built");
 }

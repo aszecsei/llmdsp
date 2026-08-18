@@ -17,7 +17,7 @@
 use std::collections::BTreeMap;
 
 use crate::node::{Node, NodeDeclaration};
-use crate::params::ParamType;
+use crate::params::{BindingError, ChoiceParam, NarrowedLiteral, ParamType};
 use crate::path::InstancePath;
 
 #[derive(Debug, Clone, thiserror::Error, PartialEq, Eq)]
@@ -25,17 +25,8 @@ pub enum BuildError {
     #[error("unknown node type {type_name:?}; this runtime provides: {known}")]
     UnknownNodeType { type_name: String, known: String },
 
-    #[error("node type {node_type} has no parameter named {param:?}")]
-    UnknownParam { node_type: &'static str, param: String },
-
-    #[error(
-        "node type {node_type} parameter {param:?} is not a choice, so it cannot be fixed at \
-         construction; bind it as a literal, an argument, or an edge instead"
-    )]
-    NotAChoice { node_type: &'static str, param: String },
-
-    #[error("node type {node_type} parameter {param:?} has no variant {variant:?}; it accepts: {variants}")]
-    UnknownVariant { node_type: &'static str, param: &'static str, variant: String, variants: String },
+    #[error("node type {node_type} rejected its configuration: {reason}")]
+    Rejected { node_type: &'static str, reason: String },
 }
 
 /// The structural configuration one node instance is built from.
@@ -61,31 +52,51 @@ impl<'a> NodeConfig<'a> {
         self.path
     }
 
-    /// Fixes a choice parameter, resolving the supplied text to the declared
-    /// `&'static str` variant so downstream comparisons are pointer-shaped and
-    /// an unknown variant fails here rather than at the first evaluation.
-    pub fn set_choice(&mut self, param: &str, variant: &str) -> Result<(), BuildError> {
-        let node_type = self.declaration.type_name;
-        let spec = self.declaration.param(param).ok_or_else(|| BuildError::UnknownParam {
-            node_type,
-            param: param.to_string(),
+    /// Fixes a choice parameter from the text a workflow wrote.
+    ///
+    /// The stored value is the declared `&'static str`, never the caller's, so
+    /// every later comparison is against something that provably came from the
+    /// declaration. An unknown variant fails here rather than at the first
+    /// evaluation.
+    pub fn set_choice(&mut self, param: &str, variant: &str) -> Result<(), BindingError> {
+        let spec = self.declaration.param(param).ok_or_else(|| BindingError::UnknownParam {
+            available: self.declaration.param_names(),
         })?;
 
-        let ParamType::Choice { variants, .. } = spec.ty else {
-            return Err(BuildError::NotAChoice { node_type, param: param.to_string() });
-        };
-
-        let resolved = variants.iter().find(|candidate| **candidate == variant).ok_or_else(|| {
-            BuildError::UnknownVariant {
-                node_type,
-                param: spec.name,
-                variant: variant.to_string(),
-                variants: variants.join(", "),
+        match spec.narrow(&sgraph_format::LiteralValue::Text(variant.to_string()))? {
+            NarrowedLiteral::Variant(declared) => {
+                self.fix_choice(spec.name, declared);
+                Ok(())
             }
-        })?;
+            NarrowedLiteral::Number(_) => {
+                Err(BindingError::NotANumber { text: variant.to_string() })
+            }
+        }
+    }
 
-        self.choices.insert(spec.name, resolved);
-        Ok(())
+    /// Stores an already-narrowed variant. Infallible by construction: the only
+    /// way to obtain the `&'static str` is [`ParamSpec::narrow`], which returns
+    /// it from the declaration.
+    pub fn fix_choice(&mut self, param: &'static str, variant: &'static str) {
+        self.choices.insert(param, variant);
+    }
+
+    /// The variant a choice parameter resolved to, as the typed enum its
+    /// declaration was generated from.
+    ///
+    /// This is where narrowing pays off: the caller matches exhaustively over a
+    /// real type, so a declaration that gains a variant the node never handled
+    /// is a compile error rather than a panic on the first workflow using it.
+    #[track_caller]
+    pub fn choice_as<T: ChoiceParam>(&self, param: &str) -> T {
+        let text = self.choice(param);
+        T::from_variant(text).unwrap_or_else(|| {
+            panic!(
+                "node type {} declares variant {text:?} for parameter {param:?}, which its \
+                 choice enum does not accept; the two were not generated together",
+                self.declaration.type_name
+            )
+        })
     }
 
     /// The variant a choice parameter resolved to, falling back to its declared

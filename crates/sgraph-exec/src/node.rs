@@ -263,6 +263,13 @@ impl NodeDeclaration {
         self.params.iter().filter(|spec| spec.ty.is_dynamic())
     }
 
+    /// Every declared parameter name, for a diagnostic that shows what was
+    /// available instead of only what was wrong.
+    pub fn param_names(&self) -> String {
+        let names: Vec<&str> = self.params.iter().map(|spec| spec.name).collect();
+        if names.is_empty() { "(none)".to_string() } else { names.join(", ") }
+    }
+
     /// Internal consistency of a declaration. Panics for the same reason
     /// [`Ports::validate`] does.
     #[track_caller]

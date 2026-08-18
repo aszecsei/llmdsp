@@ -208,11 +208,15 @@ impl Node for Roll {
 
 // ---------------------------------------------------- TestRequireNonEmpty
 
-/// Section 4.3's `on_empty`, in the smallest node that can carry it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum OnEmpty {
-    Error,
-    Ignore,
+sgraph_exec::choice_param! {
+    /// Section 4.3's `on_empty`, in the smallest node that can carry it.
+    ///
+    /// Declared through the macro so the variant list the parameter advertises
+    /// and the enum the factory matches on come from one source.
+    pub enum OnEmpty {
+        Error => "error",
+        Ignore => "ignore",
+    }
 }
 
 pub static REQUIRE_NON_EMPTY: NodeDeclaration = NodeDeclaration {
@@ -223,18 +227,14 @@ pub static REQUIRE_NON_EMPTY: NodeDeclaration = NodeDeclaration {
     cost_class: CostClass::Free,
     params: &[ParamSpec {
         name: "on_empty",
-        ty: ParamType::Choice { default: "error", variants: &["error", "ignore"] },
+        ty: ParamType::Choice { default: OnEmpty::Error.variant(), variants: OnEmpty::VARIANTS },
         description: "What to do when the candidate set is empty.",
     }],
     factory: |config| {
-        // Resolved to a closed enum here rather than compared as a string on
-        // every evaluation: that is the point of a structural parameter.
-        let on_empty = match config.choice("on_empty") {
-            "error" => OnEmpty::Error,
-            "ignore" => OnEmpty::Ignore,
-            other => unreachable!("choice resolution admitted an undeclared variant {other:?}"),
-        };
-        Ok(Box::new(RequireNonEmpty { on_empty }))
+        // A typed enum, not a string compared on every evaluation. The match in
+        // `apply` is exhaustive, so adding a variant to the declaration without
+        // handling it is a compile error.
+        Ok(Box::new(RequireNonEmpty { on_empty: config.choice_as("on_empty") }))
     },
 };
 

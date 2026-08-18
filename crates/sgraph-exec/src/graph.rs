@@ -51,10 +51,10 @@ use std::fmt;
 
 use petgraph::algo::tarjan_scc;
 use petgraph::graph::{DiGraph, NodeIndex as PetIndex};
-use sgraph_format::{Arity, NodeBody, SignalKind, Workflow};
+use sgraph_format::{Arity, Binding, NodeBody, SignalKind, Workflow};
 
 use crate::node::{Node, NodeRole, PortSpec};
-use crate::params::ParamType;
+use crate::params::{BindingError, NarrowedLiteral, ParamSpec};
 use crate::path::{InstancePath, PathError};
 use crate::registry::{BuildError, NodeConfig, NodeRegistry};
 use crate::state::RequestState;
@@ -97,6 +97,14 @@ pub enum LoadError {
     SubgraphNotInlined { id: String },
 
     // ---------------------------------------------------------- non-fatal
+    #[error("node {id:?} parameter {param:?}: {source}")]
+    Binding {
+        id: String,
+        param: String,
+        #[source]
+        source: BindingError,
+    },
+
     #[error("edge refers to node {id:?}, which this workflow does not declare")]
     UnknownEdgeNode { id: String },
 
@@ -210,12 +218,27 @@ pub struct PortSource {
     pub port: usize,
 }
 
-/// A dynamic parameter driven by a connected edge, which outranks any argument
-/// or literal binding (section 4.5).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ParamSource {
+/// Where one dynamic parameter gets its value, decided once at load.
+///
+/// Section 4.5's precedence -- signal, then argument, then literal -- is
+/// resolved here and nowhere else, so a node cannot read the wrong source and
+/// the Canvas has one place to read the resolution mode from.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ParamBinding {
+    /// A connected `scalar`/`bool` edge, re-evaluated every token.
+    Edge(PortSource),
+    /// A workflow argument, resolved once at the request boundary.
+    Argument(String),
+    /// A literal written in the workflow, or the parameter's declared default
+    /// where nothing bound it.
+    Literal(f64),
+}
+
+/// One dynamic parameter and how it resolves.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ParamPlan {
     pub param: &'static str,
-    pub source: PortSource,
+    pub binding: ParamBinding,
 }
 
 /// One node, built and identified, before it is known whether the graph around
@@ -261,7 +284,7 @@ pub struct CompiledNode {
     stream_key: StreamKey,
     node: Box<dyn Node>,
     inputs: Vec<PortSource>,
-    param_sources: Vec<ParamSource>,
+    params: Vec<ParamPlan>,
 }
 
 impl CompiledNode {
@@ -283,19 +306,13 @@ impl CompiledNode {
         &self.inputs
     }
 
-    pub fn param_sources(&self) -> &[ParamSource] {
-        &self.param_sources
+    /// Every dynamic parameter, in declaration order, with how it resolves.
+    pub fn params(&self) -> &[ParamPlan] {
+        &self.params
     }
 
-    /// Dynamic parameters *not* driven by an edge, which therefore still need a
-    /// literal or argument binding. Decided at load: a parameter either has an
-    /// incoming edge or it does not, and that never changes per request.
-    pub fn undriven_params(&self) -> impl Iterator<Item = &'static ParamType> {
-        self.node
-            .declaration()
-            .dynamic_params()
-            .filter(|spec| !self.param_sources.iter().any(|driven| driven.param == spec.name))
-            .map(|spec| &spec.ty)
+    pub fn param(&self, name: &str) -> Option<&ParamPlan> {
+        self.params.iter().find(|plan| plan.param == name)
     }
 }
 
@@ -307,7 +324,7 @@ impl fmt::Debug for CompiledNode {
             .field("path", &self.path.as_str())
             .field("type", &self.node.declaration().type_name)
             .field("inputs", &self.inputs)
-            .field("param_sources", &self.param_sources)
+            .field("params", &self.params)
             .finish()
     }
 }
@@ -364,6 +381,7 @@ impl fmt::Debug for CompiledGraph {
 pub struct Loaded {
     nodes: Vec<LoadedNode>,
     wiring: Wiring,
+    params: Vec<Vec<ParamPlan>>,
     /// `None` only when a cycle prevented one, which is itself an error.
     order: Option<Vec<usize>>,
     errors: Vec<LoadError>,
@@ -390,7 +408,7 @@ impl Loaded {
             return Err(self.errors);
         }
         let order = self.order.expect("an unschedulable graph records a cycle error");
-        Ok(assemble(self.nodes, self.wiring, &order))
+        Ok(assemble(self.nodes, self.wiring, self.params, &order))
     }
 }
 
@@ -455,10 +473,10 @@ fn load_inner(
         });
     }
 
-    let nodes = instantiate(workflow, registry)?;
-
     let mut errors = Vec::new();
+    let nodes = instantiate(workflow, registry, &mut errors)?;
     let wiring = resolve_edges(workflow, &nodes, &mut errors);
+    let params = resolve_bindings(workflow, &nodes, &wiring, &mut errors);
     let order = schedule(&nodes, &wiring, &mut errors);
     check_stream_keys(&nodes, &mut errors);
     if profile == Profile::Root {
@@ -469,7 +487,7 @@ fn load_inner(
         !errors.iter().any(LoadError::is_fatal),
         "a fatal error must return immediately rather than join the collected list"
     );
-    Ok(Loaded { nodes, wiring, order, errors })
+    Ok(Loaded { nodes, wiring, params, order, errors })
 }
 
 // ------------------------------------------------------------ instantiate
@@ -477,6 +495,7 @@ fn load_inner(
 fn instantiate(
     workflow: &Workflow,
     registry: &NodeRegistry,
+    errors: &mut Vec<LoadError>,
 ) -> Result<Vec<LoadedNode>, LoadError> {
     let mut built: Vec<LoadedNode> = Vec::with_capacity(workflow.nodes.len());
     let mut seen: HashSet<&str> = HashSet::new();
@@ -499,7 +518,32 @@ fn instantiate(
         let declaration = registry
             .get(node_type)
             .map_err(|source| LoadError::Build { id: instance.id.clone(), source })?;
-        let config = NodeConfig::new(declaration, &path);
+        let mut config = NodeConfig::new(declaration, &path);
+        // Structural parameters are needed *before* the node exists, since they
+        // decide its shape and its discrete mode. A binding that cannot be
+        // honoured is reported and the declared default stands in, so the rest
+        // of the graph still gets checked.
+        for (name, binding) in &instance.params {
+            let Some(spec) = declaration.param(name).filter(|spec| !spec.ty.is_dynamic()) else {
+                continue;
+            };
+            let outcome = match binding {
+                Binding::Argument { .. } => Err(BindingError::ChoiceFromArgument),
+                Binding::Literal { value } => spec.narrow(value),
+            };
+            match outcome {
+                Ok(NarrowedLiteral::Variant(declared)) => config.fix_choice(spec.name, declared),
+                Ok(NarrowedLiteral::Number(_)) => {
+                    unreachable!("a non-dynamic parameter narrows to a variant")
+                }
+                Err(source) => errors.push(LoadError::Binding {
+                    id: instance.id.clone(),
+                    param: name.clone(),
+                    source,
+                }),
+            }
+        }
+
         let node = registry
             .instantiate(&config)
             .map_err(|source| LoadError::Build { id: instance.id.clone(), source })?;
@@ -737,6 +781,129 @@ fn names<'a>(iter: impl Iterator<Item = &'a str>) -> String {
     if collected.is_empty() { "(none)".to_string() } else { collected.join(", ") }
 }
 
+// -------------------------------------------------------------- bindings
+
+/// Decides where every dynamic parameter gets its value, and reports every
+/// binding that cannot be honoured.
+///
+/// Section 4.5's precedence lives here: a connected edge outranks an argument,
+/// which outranks a literal, and a parameter nothing binds takes its declared
+/// default. Resolving it in one place is what stops a node reading the wrong
+/// source, and what lets the Canvas show a resolution mode on the node face
+/// without recomputing the rule.
+fn resolve_bindings(
+    workflow: &Workflow,
+    built: &[LoadedNode],
+    wiring: &Wiring,
+    errors: &mut Vec<LoadError>,
+) -> Vec<Vec<ParamPlan>> {
+    let mut plans = Vec::with_capacity(built.len());
+
+    for (index, node) in built.iter().enumerate() {
+        let declaration = node.node.declaration();
+        let instance = workflow
+            .find_node(&node.id)
+            .expect("every built node came from a declared instance");
+
+        // A binding naming nothing is reported once, here, rather than also by
+        // the structural pass that skipped it.
+        for name in instance.params.keys() {
+            if declaration.param(name).is_none() {
+                errors.push(LoadError::Binding {
+                    id: node.id.clone(),
+                    param: name.clone(),
+                    source: BindingError::UnknownParam { available: declaration.param_names() },
+                });
+            }
+        }
+
+        let mut plan = Vec::new();
+        for spec in declaration.dynamic_params() {
+            let binding = if let Some(source) = wiring.into.get(&(index, SinkKey::Param(spec.name)))
+            {
+                // Highest precedence. A literal or argument written alongside is
+                // not an error; section 4.5 says the signal simply wins.
+                ParamBinding::Edge(*source)
+            } else {
+                match instance.params.get(spec.name) {
+                    Some(Binding::Argument { arg }) => {
+                        match check_argument(workflow, spec, arg) {
+                            Ok(()) => ParamBinding::Argument(arg.clone()),
+                            Err(source) => {
+                                errors.push(LoadError::Binding {
+                                    id: node.id.clone(),
+                                    param: spec.name.to_string(),
+                                    source,
+                                });
+                                ParamBinding::Literal(default_of(spec))
+                            }
+                        }
+                    }
+                    Some(Binding::Literal { value }) => match spec.narrow(value) {
+                        Ok(NarrowedLiteral::Number(number)) => ParamBinding::Literal(number),
+                        Ok(NarrowedLiteral::Variant(_)) => {
+                            unreachable!("a dynamic parameter narrows to a number")
+                        }
+                        Err(source) => {
+                            errors.push(LoadError::Binding {
+                                id: node.id.clone(),
+                                param: spec.name.to_string(),
+                                source,
+                            });
+                            ParamBinding::Literal(default_of(spec))
+                        }
+                    },
+                    None => ParamBinding::Literal(default_of(spec)),
+                }
+            };
+            plan.push(ParamPlan { param: spec.name, binding });
+        }
+        plans.push(plan);
+    }
+
+    plans
+}
+
+fn default_of(spec: &ParamSpec) -> f64 {
+    spec.ty.default_value().expect("a dynamic parameter has a numeric default")
+}
+
+/// Static range containment across a binding (section 4.6).
+///
+/// Binding an argument that ranges wider than the parameter accepts fails at
+/// load, not at the request that happens to exceed it. Where either side
+/// declares no range there is nothing to prove statically, and the per-request
+/// check still catches a bad value.
+fn check_argument(
+    workflow: &Workflow,
+    spec: &ParamSpec,
+    argument: &str,
+) -> Result<(), BindingError> {
+    let Some(declared) = workflow.find_argument(argument) else {
+        let mut names: Vec<&str> = workflow.arguments.iter().map(|a| a.name.as_str()).collect();
+        names.sort_unstable();
+        return Err(BindingError::UnknownArgument {
+            argument: argument.to_string(),
+            declared: if names.is_empty() { "(none)".to_string() } else { names.join(", ") },
+        });
+    };
+
+    let (Some(argument_range), Some(param_range)) = (declared.range, spec.range()) else {
+        return Ok(());
+    };
+    if argument_range.is_contained_by(&param_range) {
+        Ok(())
+    } else {
+        Err(BindingError::RangeNotContained {
+            argument: argument.to_string(),
+            argument_min: argument_range.min,
+            argument_max: argument_range.max,
+            param_min: param_range.min,
+            param_max: param_range.max,
+        })
+    }
+}
+
 // --------------------------------------------------------------- schedule
 
 /// Topological order, or `None` plus one error per cycle found.
@@ -840,7 +1007,12 @@ fn check_root_conformance(
 // --------------------------------------------------------------- assemble
 
 /// Permutes into evaluation order and rewrites every index to match.
-fn assemble(built: Vec<LoadedNode>, wiring: Wiring, order: &[usize]) -> CompiledGraph {
+fn assemble(
+    built: Vec<LoadedNode>,
+    wiring: Wiring,
+    params: Vec<Vec<ParamPlan>>,
+    order: &[usize],
+) -> CompiledGraph {
     let mut rank = vec![0usize; built.len()];
     for (position, &original) in order.iter().enumerate() {
         rank[original] = position;
@@ -852,29 +1024,34 @@ fn assemble(built: Vec<LoadedNode>, wiring: Wiring, order: &[usize]) -> Compiled
     let placeholder = PortSource { node: 0, port: 0 };
     let mut inputs: Vec<Vec<PortSource>> =
         built.iter().map(|b| vec![placeholder; b.node.ports().inputs().len()]).collect();
-    let mut param_sources: Vec<Vec<ParamSource>> = vec![Vec::new(); built.len()];
 
     for ((consumer, sink), source) in wiring.into {
         let rewritten = PortSource { node: rank[source.node], port: source.port };
-        match sink {
-            SinkKey::Port(port) => inputs[consumer][port] = rewritten,
-            SinkKey::Param(param) => {
-                param_sources[consumer].push(ParamSource { param, source: rewritten })
-            }
+        if let SinkKey::Port(port) = sink {
+            inputs[consumer][port] = rewritten;
+        }
+    }
+
+    // Edge-driven plans still hold pre-permutation indices, so rewrite them the
+    // same way the ports were.
+    let mut params = params;
+    for plan in params.iter_mut().flatten() {
+        if let ParamBinding::Edge(source) = &mut plan.binding {
+            *source = PortSource { node: rank[source.node], port: source.port };
         }
     }
 
     let mut pending: Vec<Option<CompiledNode>> = built
         .into_iter()
         .zip(inputs)
-        .zip(param_sources)
-        .map(|((b, inputs), param_sources)| {
+        .zip(params)
+        .map(|((b, inputs), params)| {
             Some(CompiledNode {
                 path: b.path,
                 stream_key: b.stream_key,
                 node: b.node,
                 inputs,
-                param_sources,
+                params,
             })
         })
         .collect();
@@ -889,7 +1066,10 @@ fn assemble(built: Vec<LoadedNode>, wiring: Wiring, order: &[usize]) -> Compiled
     debug_assert!(
         nodes.iter().enumerate().all(|(position, node)| {
             node.inputs.iter().all(|source| source.node < position)
-                && node.param_sources.iter().all(|driven| driven.source.node < position)
+                && node.params.iter().all(|plan| match &plan.binding {
+                    ParamBinding::Edge(source) => source.node < position,
+                    _ => true,
+                })
         }),
         "every source must be produced earlier in evaluation order"
     );

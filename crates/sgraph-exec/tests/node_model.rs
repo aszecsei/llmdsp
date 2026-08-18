@@ -10,8 +10,8 @@ mod common;
 
 use common::{COUNTER, MISTYPED, REQUIRE_NON_EMPTY, SCALE, SILENT, registry};
 use sgraph_exec::{
-    BuildError, Candidate, Contract, CostClass, EvalError, InstancePath, NodeConfig, NodeRegistry,
-    ParamError, ParamSpec, ParamType, ParamValue, RequestState, Signal, SignalPool,
+    BindingError, BuildError, Candidate, Contract, CostClass, EvalError, InstancePath, NodeConfig,
+    NodeRegistry, ParamError, ParamSpec, ParamType, ParamValue, RequestState, Signal, SignalPool,
 };
 use sgraph_format::{Arity, Range, SignalKind};
 
@@ -114,13 +114,34 @@ fn binding_an_undeclared_variant_fails_at_construction_and_lists_the_real_ones()
     let error = config.set_choice("on_empty", "keep_top_1").expect_err("not a declared variant");
     assert_eq!(
         error,
-        BuildError::UnknownVariant {
-            node_type: "TestRequireNonEmpty",
-            param: "on_empty",
+        BindingError::UnknownVariant {
             variant: "keep_top_1".to_string(),
             variants: "error, ignore".to_string(),
         }
     );
+}
+
+#[test]
+fn a_choice_resolves_to_the_typed_enum_its_declaration_was_generated_from() {
+    // The narrowing that makes a node's match exhaustive: the factory reads a
+    // real type, so a declaration that grows a variant the node never handled
+    // is a compile error rather than a panic on the first workflow using it.
+    let path = path("gate");
+    let mut config = NodeConfig::new(&REQUIRE_NON_EMPTY, &path);
+    assert_eq!(config.choice_as::<common::OnEmpty>("on_empty"), common::OnEmpty::Error);
+
+    config.set_choice("on_empty", "ignore").expect("declared variant");
+    assert_eq!(config.choice_as::<common::OnEmpty>("on_empty"), common::OnEmpty::Ignore);
+}
+
+#[test]
+fn a_generated_variant_list_and_enum_cannot_disagree() {
+    use sgraph_exec::ChoiceParam;
+    for variant in common::OnEmpty::VARIANTS {
+        let parsed = common::OnEmpty::from_variant(variant).expect("declared variants parse");
+        assert_eq!(parsed.as_variant(), *variant);
+    }
+    assert_eq!(common::OnEmpty::from_variant("nope"), None);
 }
 
 #[test]
@@ -130,7 +151,7 @@ fn a_dynamic_parameter_cannot_be_fixed_at_construction() {
     let path = path("scale");
     let mut config = NodeConfig::new(&SCALE, &path);
     let error = config.set_choice("factor", "1.0").expect_err("factor is dynamic");
-    assert!(matches!(error, BuildError::NotAChoice { .. }), "got {error}");
+    assert!(matches!(error, BindingError::NotANumber { .. }), "got {error}");
 }
 
 #[test]
