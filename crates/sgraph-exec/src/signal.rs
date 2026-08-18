@@ -70,6 +70,64 @@ impl CandidateSet {
         self.entries.is_empty()
     }
 
+    /// Fills `p` from the logits and marks the set normalized.
+    ///
+    /// Subtracts the maximum first, which is the standard guard: a logit of 90
+    /// overflows `exp` in f32 and turns the whole distribution into NaN, and
+    /// shifting every logit by a constant leaves the softmax unchanged.
+    ///
+    /// An empty set is left empty and *not* marked normalized: there is no
+    /// distribution over nothing, and claiming otherwise would let a gate
+    /// downstream divide by a total of zero.
+    pub fn normalize(&mut self) {
+        if self.entries.is_empty() {
+            return;
+        }
+
+        let peak = self
+            .entries
+            .iter()
+            .map(|c| c.logit)
+            .fold(f32::NEG_INFINITY, f32::max);
+        let mut total = 0.0f32;
+        for candidate in &mut self.entries {
+            candidate.p = (candidate.logit - peak).exp();
+            total += candidate.p;
+        }
+        // `total` is at least 1.0, because the peak candidate contributes
+        // exp(0), so this cannot divide by zero.
+        for candidate in &mut self.entries {
+            candidate.p /= total;
+        }
+        self.normalized = true;
+    }
+
+    /// The largest `p`, or zero for an empty set. Reading it is only meaningful
+    /// once [`normalize`](Self::normalize) has run.
+    pub fn peak_probability(&self) -> f32 {
+        self.entries.iter().map(|c| c.p).fold(0.0, f32::max)
+    }
+
+    /// Orders by descending logit, or the leading `keep` of them.
+    ///
+    /// A partial sort where `keep` is smaller than the set, which at a 128k
+    /// vocabulary is the difference the whole sort schedule exists to buy.
+    pub fn sort_descending(&mut self, keep: Option<usize>) {
+        let compare = |a: &Candidate, b: &Candidate| {
+            b.logit
+                .partial_cmp(&a.logit)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        };
+        match keep {
+            Some(keep) if keep < self.entries.len() => {
+                self.entries.select_nth_unstable_by(keep, compare);
+                self.entries[..keep].sort_unstable_by(compare);
+            }
+            _ => self.entries.sort_unstable_by(compare),
+        }
+        self.sorted = true;
+    }
+
     /// Clears contents while keeping the allocation. Flags reset to false
     /// because an empty set has established neither invariant.
     pub fn recycle(&mut self) {

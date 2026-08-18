@@ -720,7 +720,9 @@ impl Node for Sample {
         outputs: &mut Outputs<'_>,
     ) -> Result<(), EvalError> {
         let token = ctx.rng().next_u32() as TokenId;
-        pool.release(inputs[0]);
+        // Not released here: liveness is scheduled from the graph, so a node
+        // freeing its own input would free it twice.
+        let _ = inputs;
         outputs.emit(Signal::TokenSeq(pool.alloc_token_seq_from(&[token])));
         Ok(())
     }

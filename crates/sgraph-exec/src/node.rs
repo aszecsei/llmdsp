@@ -556,6 +556,14 @@ impl<'a> NodeCtx<'a> {
         }
     }
 
+    /// A node that thresholds on probability mass was handed logits.
+    pub fn not_normalized(&self) -> EvalError {
+        EvalError::NotNormalized {
+            path: self.path.clone(),
+            node_type: self.node_type,
+        }
+    }
+
     /// Section 4.3's `on_empty: error` outcome: a field or mask emptied a
     /// candidate set that a later node still has to sample from.
     pub fn empty_distribution(&self, cause: &'static str) -> EvalError {
@@ -725,6 +733,16 @@ pub enum EvalError {
         param: &'static str,
         #[source]
         source: ParamError,
+    },
+
+    #[error(
+        "node {path} ({node_type}) needs probabilities, and the candidate set carries only \
+         logits. Put a Softmax between them: where it runs changes the answer, so the executor \
+         will not insert one for you."
+    )]
+    NotNormalized {
+        path: InstancePath,
+        node_type: &'static str,
     },
 
     #[error(

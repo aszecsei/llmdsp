@@ -7,6 +7,7 @@ pub mod expand;
 pub mod fake;
 pub mod graph;
 pub mod node;
+pub mod palette;
 pub mod params;
 pub mod path;
 pub mod pool;
@@ -31,6 +32,7 @@ pub use node::{
     Contract, CostClass, EvalCtx, EvalError, Node, NodeCtx, NodeDeclaration, NodeFactory, NodeRole,
     Outputs, PortSpec, Ports, SortRequirement,
 };
+pub use palette::SampleMode;
 pub use params::{
     BindingError, ChoiceParam, NameSpace, NarrowedLiteral, ParamError, ParamSpec, ParamType,
     ParamValue, ParamValues,
