@@ -3,9 +3,11 @@
 //! The claim these exist to support is section 4.3's largest: that Mirostat is
 //! not a sampler but a probe, a controller, and a gate wired together.
 //!
-//! Every piece of that is here and works. What does not yet work is *closing*
-//! the loop -- see `a_closed_control_loop_is_rejected_as_a_cycle`, which pins
-//! the gap rather than leaving it to be discovered at step 10.7.
+//! The loop closes. The edge from the probe back to the controller looks like a
+//! cycle and is not one: a graph is evaluated once per token and the token loop
+//! belongs to the executor, so that edge carries this token's measurement to
+//! the next token's gate. The controller declares itself a delay, which is what
+//! lets scheduling see that.
 
 mod harness;
 
@@ -245,32 +247,58 @@ fn a_zero_length_commit_leaves_the_loop_where_it_was() {
 }
 
 #[test]
+fn the_controller_acts_on_the_previous_tokens_measurement() {
+    // The delay, stated directly. `ctrl` runs before `probe` in evaluation
+    // order, so what it folds in on commit is the measurement from the
+    // evaluation before -- which is exactly Mirostat's one token of lag.
+    let mut run = Run::new(CONTROLLED, 11, &args(&[("tau", 1.0), ("eta", 1.0)]));
+
+    run.evaluate().expect("runs");
+    let first = run.scalar_at("probe");
+
+    // Nothing has been committed, so the controller is still at rest.
+    assert_eq!(run.scalar_at("ctrl"), 20.0, "bias only, before any commit");
+
+    run.evaluate().expect("runs");
+    let token = run.committed()[0];
+    run.commit(&[token]);
+    run.evaluate().expect("runs");
+
+    // error = tau - first, folded in once.
+    let expected = 20.0 + (1.0 - first);
+    assert!(
+        (run.scalar_at("ctrl") - expected).abs() < 1e-3,
+        "expected {expected}, got {}",
+        run.scalar_at("ctrl")
+    );
+}
+
+#[test]
 fn the_controller_moves_against_the_error() {
     // Above the target it pulls down, below it pushes up. The direction is the
     // whole contract; the gains decide how fast.
     let mut run = Run::new(CONTROLLED, 11, &args(&[("tau", 1.0), ("eta", 1.0)]));
 
-    for _ in 0..8 {
-        run.evaluate().expect("runs");
-        let before = run.scalar_at("ctrl");
-        let surprisal = run.scalar_at("probe");
-        let token = run.committed()[0];
+    run.evaluate().expect("runs");
+    let measured = run.scalar_at("probe");
 
-        run.commit(&[token]);
-        run.evaluate().expect("runs");
-        let after = run.scalar_at("ctrl");
+    run.evaluate().expect("runs");
+    let before = run.scalar_at("ctrl");
+    let token = run.committed()[0];
+    run.commit(&[token]);
+    run.evaluate().expect("runs");
+    let after = run.scalar_at("ctrl");
 
-        if surprisal > 1.0 {
-            assert!(
-                after <= before,
-                "above target should pull down: {before} -> {after}"
-            );
-        } else {
-            assert!(
-                after >= before,
-                "below target should push up: {before} -> {after}"
-            );
-        }
+    if measured > 1.0 {
+        assert!(
+            after < before,
+            "above target should pull down: {before} -> {after}"
+        );
+    } else {
+        assert!(
+            after > before,
+            "below target should push up: {before} -> {after}"
+        );
     }
 }
 
@@ -307,41 +335,121 @@ fn the_integral_is_bounded_so_it_cannot_wind_up() {
     );
 }
 
-#[test]
-fn a_closed_control_loop_is_rejected_as_a_cycle() {
-    // Mirostat's actual shape, and it does not load. The controller's output
-    // drives the gate, the gate feeds the probe, and the probe feeds the
-    // controller -- a cycle in the graph even though the value it carries flows
-    // through *state* and so through time, from one token to the next.
-    //
-    // Section 4.4 says the acyclic constraint is on the `dist` path. Scheduling
-    // rejects every cycle, `dist` or not, so a feedback edge through a stateful
-    // node has nowhere to live. Pinned here because section 8 makes rebuilding
-    // Mirostat the correctness proof of the whole decomposition, and step 10.7
-    // cannot be written until this resolves.
-    let closed = CONTROLLED
-        .replace(
-            r#"    { "id": "pick",  "type": "Sample" },"#,
-            r#"    { "id": "gate",  "type": "Top-K" },
-    { "id": "pick",  "type": "Sample" },"#,
-        )
-        .replace(
-            r#"{ "from": { "node": "norm",  "port": "out" }, "to": { "node": "pick",  "port": "in" } },"#,
-            r#"{ "from": { "node": "norm",  "port": "out" }, "to": { "node": "gate",  "port": "in" } },
-    { "from": { "node": "gate",  "port": "out" }, "to": { "node": "pick",  "port": "in" } },
-    { "from": { "node": "ctrl",  "port": "out" }, "to": { "node": "gate",  "port": "k" } },"#,
-        );
+/// Mirostat's shape, closed: the controller drives the gate, the gate feeds the
+/// sampler, the probe measures the draw, and the measurement returns to the
+/// controller for the next token.
+const MIROSTAT: &str = r#"{
+  "schema_version": 1,
+  "arguments": [
+    { "name": "tau", "type": "float", "default": 3.0, "range": { "min": 0.1, "max": 10.0 } },
+    { "name": "eta", "type": "float", "default": 0.5, "range": { "min": 0.0, "max": 2.0 } }
+  ],
+  "outputs": [ { "name": "out", "type": "token_seq" } ],
+  "nodes": [
+    { "id": "src",    "type": "Logits" },
+    { "id": "norm",   "type": "Softmax" },
+    { "id": "gate",   "type": "Top-K" },
+    { "id": "renorm", "type": "Softmax" },
+    { "id": "pick",   "type": "Sample" },
+    { "id": "probe",  "type": "Surprisal" },
+    { "id": "ctrl",   "type": "PI Controller",
+      "params": { "target": { "$arg": "tau" }, "ki": { "$arg": "eta" },
+                  "bias": { "value": 20.0 }, "integral_limit": { "value": 18.0 } } },
+    { "id": "out",    "type": "Output", "params": { "port": { "value": "out" } } }
+  ],
+  "edges": [
+    { "from": { "node": "src",    "port": "out" }, "to": { "node": "norm",   "port": "in" } },
+    { "from": { "node": "norm",   "port": "out" }, "to": { "node": "gate",   "port": "in" } },
+    { "from": { "node": "gate",   "port": "out" }, "to": { "node": "renorm", "port": "in" } },
+    { "from": { "node": "renorm", "port": "out" }, "to": { "node": "pick",   "port": "in" } },
+    { "from": { "node": "renorm", "port": "out" }, "to": { "node": "probe",  "port": "in" } },
+    { "from": { "node": "pick",   "port": "out" }, "to": { "node": "probe",  "port": "token" } },
+    { "from": { "node": "probe",  "port": "out" }, "to": { "node": "ctrl",   "port": "in" } },
+    { "from": { "node": "ctrl",   "port": "out" }, "to": { "node": "gate",   "port": "k" } },
+    { "from": { "node": "pick",   "port": "out" }, "to": { "node": "out",    "port": "in" } }
+  ]
+}"#;
 
+#[test]
+fn mirostat_closes_the_loop_and_runs() {
+    // Section 4.3's largest claim, wired up: a probe, a controller, and a gate.
+    // The edge from the probe back to the controller looks like a cycle and is
+    // not one -- the token loop is the executor's, so it carries this token's
+    // measurement to the next token's gate.
+    let mut run = Run::new(MIROSTAT, 5, &args(&[("tau", 3.0), ("eta", 0.5)]));
+
+    for _ in 0..6 {
+        run.evaluate().expect("runs");
+        let token = run.committed()[0];
+        run.commit(&[token]);
+    }
+
+    let graph = compile(MIROSTAT);
+    assert_eq!(graph.len(), 8);
+    assert_eq!(
+        graph.cost().copies,
+        0,
+        "the probe shares the set with the sampler"
+    );
+}
+
+#[test]
+fn the_controller_runs_before_the_probe_that_feeds_it() {
+    // What the delay buys, visible in the schedule: the feedback edge imposes
+    // no order, so the controller can run first and drive the gate that
+    // eventually produces its own next input.
+    let graph = compile(MIROSTAT);
+    let at = |id: &str| {
+        graph
+            .nodes()
+            .iter()
+            .position(|node| node.path().as_str() == id)
+            .expect("declared")
+    };
+    assert!(
+        at("ctrl") < at("gate"),
+        "the controller drives the gate this token"
+    );
+    assert!(
+        at("gate") < at("probe"),
+        "the probe measures what the gate produced"
+    );
+    assert!(
+        at("ctrl") < at("probe"),
+        "and reads that measurement next token"
+    );
+}
+
+#[test]
+fn a_gate_driven_by_a_controller_takes_the_conservative_sort() {
+    // `k` comes from an edge, so its value is not known until the token and the
+    // declared bound stands.
+    let graph = compile(MIROSTAT);
+    let sorts: Vec<_> = graph
+        .sorts()
+        .map(|(node, sort)| (node.path().as_str(), sort))
+        .collect();
+    assert_eq!(sorts.len(), 1, "{sorts:?}");
+    assert_eq!(sorts[0].0, "gate");
+}
+
+#[test]
+fn a_delay_may_only_carry_a_number() {
+    // The executor supplies zero on the first evaluation, before anything has
+    // produced a value to carry forward. That exists for a number and a flag,
+    // and not for a candidate set.
+    let closed = MIROSTAT.replace(
+        r#"{ "from": { "node": "probe",  "port": "out" }, "to": { "node": "ctrl",   "port": "in" } },"#,
+        r#"{ "from": { "node": "norm",   "port": "out" }, "to": { "node": "ctrl",   "port": "in" } },"#,
+    );
     let errors = sgraph_exec::compile_root(
         &harness::parse(&closed),
         &palette::registry(),
         &sgraph_exec::NoSubgraphs,
     )
-    .expect_err("a feedback loop is a cycle today");
+    .expect_err("a dist cannot cross a delay");
     assert!(
-        errors
-            .iter()
-            .any(|e| matches!(e, sgraph_exec::LoadError::Cycle { .. })),
+        errors.iter().any(|e| e.to_string().contains("Dist")),
         "{errors:#?}"
     );
 }

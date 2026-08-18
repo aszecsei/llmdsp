@@ -186,6 +186,18 @@ pub enum LoadError {
     PortNotConnected { target: String },
 
     #[error(
+        "node {id:?} ({node_type}) is a delay, and its input {port:?} is a {found:?}. A delay \
+         carries a value from one token to the next, and the executor supplies zero on the \
+         first evaluation -- which exists for scalar and bool and not for anything else."
+    )]
+    DelayInputNotScalar {
+        id: String,
+        node_type: &'static str,
+        port: String,
+        found: SignalKind,
+    },
+
+    #[error(
         "output port {port} feeds {consumers} nodes that each change the candidate set, and a \
          dist admits one writer. Readers may share it freely; a second writer needs an explicit \
          Split (section 4.2), which is what makes the copy cost visible."
@@ -812,7 +824,31 @@ fn resolve_edges(
 
     check_every_input_connected(built, &wiring, &attempted, errors);
     check_dist_fan_out(built, &wiring, errors);
+    check_delay_inputs(built, errors);
     wiring
+}
+
+/// A delay node's inputs must be `scalar` or `bool`.
+///
+/// The executor supplies zero on the first evaluation, before anything has
+/// produced a value to carry forward. That exists for a number and a flag; it
+/// does not exist for a candidate set, a field, or a mask.
+fn check_delay_inputs(built: &[LoadedNode], errors: &mut Vec<LoadError>) {
+    for node in built
+        .iter()
+        .filter(|n| n.node().declaration().contract.is_delay)
+    {
+        for port in node.node().ports().inputs() {
+            if !matches!(port.kind, SignalKind::Scalar | SignalKind::Bool) {
+                errors.push(LoadError::DelayInputNotScalar {
+                    id: node.id().to_string(),
+                    node_type: node.node().declaration().type_name,
+                    port: port.name.to_string(),
+                    found: port.kind,
+                });
+            }
+        }
+    }
 }
 
 fn check_port_compatibility(
@@ -1077,6 +1113,13 @@ fn schedule(
         .map(|index| graph.add_node(index))
         .collect();
     for (&(consumer, _), source) in &wiring.into {
+        // A delay node computes its outputs from state, so its inputs say
+        // nothing about order. The value they carry reaches it on the *next*
+        // evaluation -- the token loop is the executor's, and this is where
+        // that shows up in the schedule.
+        if built[consumer].node().declaration().contract.is_delay {
+            continue;
+        }
         graph.add_edge(indices[source.node], indices[consumer], ());
     }
 
@@ -1323,11 +1366,14 @@ fn assemble(
 
     debug_assert!(
         nodes.iter().enumerate().all(|(position, node)| {
-            node.inputs.iter().all(|source| source.node < position)
-                && node.params.iter().all(|plan| match &plan.binding {
-                    ParamBinding::Edge(source) => source.node < position,
-                    _ => true,
-                })
+            // A delay node reads the previous evaluation, so its sources are
+            // deliberately unordered with respect to it.
+            node.node().declaration().contract.is_delay
+                || (node.inputs.iter().all(|source| source.node < position)
+                    && node.params.iter().all(|plan| match &plan.binding {
+                        ParamBinding::Edge(source) => source.node < position,
+                        _ => true,
+                    }))
         }),
         "every source must be produced earlier in evaluation order"
     );
@@ -1346,6 +1392,11 @@ fn assign_releases(nodes: &mut [CompiledNode]) {
         .collect();
 
     for (index, node) in nodes.iter().enumerate() {
+        // A delay node reads the previous evaluation's value, so it does not
+        // keep this evaluation's buffer alive.
+        if node.node().declaration().contract.is_delay {
+            continue;
+        }
         let driven = node.params.iter().filter_map(|plan| match &plan.binding {
             ParamBinding::Edge(source) => Some(source),
             _ => None,

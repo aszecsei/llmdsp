@@ -55,7 +55,8 @@ pub fn registry() -> NodeRegistry {
         .register(&PENALTY)
         .register(&TRIM_TAIL)
         .register(&PROBE)
-        .register(&PROBE_THROUGH);
+        .register(&PROBE_THROUGH)
+        .register(&COUNTED);
     registry
 }
 
@@ -957,6 +958,32 @@ impl Node for AcceptOne {
         Ok(())
     }
 }
+
+/// A dist stage with an int knob, for testing how a continuous signal reaches
+/// a discrete parameter.
+pub static COUNTED: NodeDeclaration = NodeDeclaration {
+    type_name: "TestCounted",
+    summary: "Passes a dist through, with an integer knob.",
+    role: NodeRole::Ordinary,
+    contract: Contract::PURE,
+    cost_class: CostClass::Free,
+    params: &[ParamSpec {
+        name: "count",
+        ty: ParamType::Int {
+            default: 1,
+            range: sgraph_format::Range {
+                min: 0.0,
+                max: 64.0,
+            },
+        },
+        description: "A discrete knob.",
+    }],
+    factory: |_| {
+        Ok(Box::new(PassThrough {
+            declaration: &COUNTED,
+        }))
+    },
+};
 
 // ------------------------------------------------------------ read-only taps
 //

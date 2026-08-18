@@ -383,3 +383,73 @@ fn a_parameter_driving_edge_keeps_its_source_alive_too() {
         graph.nodes()[scale].releases()
     );
 }
+
+// -------------------------------------------------------- continuous knobs
+
+#[test]
+fn a_signal_driving_an_int_parameter_is_rounded() {
+    // A control signal is continuous and an `int` knob is not, and a controller
+    // driving one is the ordinary case -- Mirostat computes its `k` from a
+    // real-valued estimate. Rejecting the fraction would make a controller
+    // unable to drive any integer knob at all.
+    let source = r#"{
+      "schema_version": 1,
+      "outputs": [ { "name": "out", "type": "token_seq" } ],
+      "nodes": [
+        { "id": "logits", "type": "TestLogits" },
+        { "id": "knob",   "type": "TestRoll" },
+        { "id": "gate",   "type": "TestCounted" },
+        { "id": "pick",   "type": "TestSample" },
+        { "id": "out",    "type": "TestOutput", "params": { "port": { "value": "out" } } }
+      ],
+      "edges": [
+        { "from": { "node": "logits", "port": "dist" },  "to": { "node": "gate", "port": "dist" } },
+        { "from": { "node": "knob",   "port": "value" }, "to": { "node": "gate", "port": "count" } },
+        { "from": { "node": "gate",   "port": "dist" },  "to": { "node": "pick", "port": "dist" } },
+        { "from": { "node": "pick",   "port": "token" }, "to": { "node": "out",  "port": "in" } }
+      ]
+    }"#;
+    let (graph, workflow) = compile(source);
+    let mut params = graph
+        .resolve_params(&args(&workflow, &[]))
+        .expect("resolves");
+    let gate = index_of(&graph, "gate");
+
+    let mut outputs = vec![Vec::new(); graph.len()];
+    outputs[index_of(&graph, "knob")] = vec![Signal::Scalar(3.4)];
+    params.refresh(&graph, gate, &outputs).expect("rounds down");
+    assert_eq!(params.values(gate)[0].value, 3.0);
+
+    outputs[index_of(&graph, "knob")] = vec![Signal::Scalar(3.6)];
+    params.refresh(&graph, gate, &outputs).expect("rounds up");
+    assert_eq!(params.values(gate)[0].value, 4.0);
+}
+
+#[test]
+fn a_fractional_literal_on_an_int_parameter_is_still_rejected() {
+    // That one is someone being wrong rather than a control loop doing its job,
+    // and it is written into the artifact where it can be fixed.
+    let source = r#"{
+      "schema_version": 1,
+      "outputs": [ { "name": "out", "type": "token_seq" } ],
+      "nodes": [
+        { "id": "logits", "type": "TestLogits" },
+        { "id": "gate",   "type": "TestCounted", "params": { "count": { "value": 3.5 } } },
+        { "id": "pick",   "type": "TestSample" },
+        { "id": "out",    "type": "TestOutput", "params": { "port": { "value": "out" } } }
+      ],
+      "edges": [
+        { "from": { "node": "logits", "port": "dist" },  "to": { "node": "gate", "port": "dist" } },
+        { "from": { "node": "gate",   "port": "dist" },  "to": { "node": "pick", "port": "dist" } },
+        { "from": { "node": "pick",   "port": "token" }, "to": { "node": "out",  "port": "in" } }
+      ]
+    }"#;
+    let errors =
+        compile_root(&parse(source), &registry(), &NoSubgraphs).expect_err("3.5 is not an integer");
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.to_string().contains("not an integer")),
+        "{errors:#?}"
+    );
+}

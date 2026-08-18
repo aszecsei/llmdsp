@@ -151,6 +151,30 @@ pub struct Contract {
     /// the node is registered in a request.
     pub is_stateful: bool,
 
+    /// The node's outputs are computed from state alone, so its inputs impose
+    /// no ordering within an evaluation.
+    ///
+    /// The token loop belongs to the executor, not to the graph: a graph is
+    /// evaluated once per token and the harness runs it again for the next one.
+    /// So an edge that appears to close a loop does not close one *within* an
+    /// evaluation -- it carries a value from this token to the next, through
+    /// state. A controller reads the surprisal of the token just drawn and
+    /// steers the gate for the token after it, which is exactly what Mirostat
+    /// does.
+    ///
+    /// Declaring this is what lets scheduling see that. A delay node's incoming
+    /// edges are still type-checked and still have to be connected (D11); they
+    /// simply do not say "run after". Without it the graph is a cycle and will
+    /// not load, however sound the loop.
+    ///
+    /// Two obligations come with it. The node must genuinely not read its
+    /// inputs when computing an output -- a `kp` term acting on the *current*
+    /// error would make the declaration a lie, so a delay controller acts on
+    /// the last one. And every input must be `scalar` or `bool`, checked at
+    /// load, because the executor supplies zero on the first evaluation and
+    /// there is no zero for a candidate set.
+    pub is_delay: bool,
+
     /// The node draws randomness, so it is allocated an RNG stream and its
     /// stream position is checkpointed.
     ///
@@ -173,6 +197,7 @@ impl Contract {
         preserves_sorting: false,
         preserves_normalization: false,
         is_stateful: false,
+        is_delay: false,
         is_stochastic: false,
     };
 }

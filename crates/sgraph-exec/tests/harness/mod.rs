@@ -83,10 +83,19 @@ impl Run {
 
             self.params.refresh(&self.graph, index, &self.outputs)?;
 
+            // A delay node reads what its source produced on the *previous*
+            // evaluation, which is still sitting in that slot because the
+            // source has not run yet this time round. On the first evaluation
+            // nothing has, so the executor supplies zero.
             let inputs: Vec<Signal> = node
                 .inputs()
                 .iter()
-                .map(|source| self.outputs[source.node][source.port])
+                .map(|source| {
+                    self.outputs[source.node]
+                        .get(source.port)
+                        .copied()
+                        .unwrap_or(Signal::Scalar(0.0))
+                })
                 .collect();
 
             let mut emitted = Vec::new();

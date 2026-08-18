@@ -18,6 +18,24 @@ use crate::state::NodeState;
 /// the controller is the ordinary part -- which is the claim section 4.3 makes
 /// about the whole design.
 ///
+/// # It is a delay, and that is what closes the loop
+///
+/// Its output is computed from state alone, never from the measurement arriving
+/// this evaluation. That is what `is_delay` declares, and it is the whole
+/// reason a control loop can be wired at all: the token loop belongs to the
+/// executor, so an edge from the probe back to here does not close a cycle
+/// *within* an evaluation -- it carries this token's measurement to the next
+/// one.
+///
+/// It also happens to be what Mirostat does. Sample a token, measure its
+/// surprisal, update the estimate, and use the estimate for the token after.
+/// Exactly one token of delay.
+///
+/// The proportional term therefore acts on the *last* error rather than the
+/// current one. A `kp` reading the measurement as it arrived would make the
+/// delay declaration a lie, and the scheduler would have been told it could
+/// ignore an ordering constraint that mattered.
+///
 /// # When the integral moves
 ///
 /// On **commit**, not on evaluation. Section 4.6's stall guard rests on
@@ -26,18 +44,16 @@ use crate::state::NodeState;
 /// break that, and a repeated evaluation after an empty commit would drift
 /// instead of repeating.
 ///
-/// So `apply` computes an output from the integral as it stands and *latches*
-/// the error it saw, and `accept` folds that error in once per committed token.
-/// Latching is not a state change in the sense that matters: it cannot affect
-/// an output until a commit has happened, so re-evaluating still gives the same
-/// answer. It also matches what Mirostat does -- the update is per emitted
-/// token, not per attempt.
+/// So `apply` *latches* the error it saw and `accept` folds it in, once per
+/// committed token. Latching cannot affect an output before a commit, so
+/// re-evaluating still gives the same answer.
 pub static PI_CONTROLLER: NodeDeclaration = NodeDeclaration {
     type_name: "PI Controller",
     summary: "Steers a measurement toward a target.",
     role: NodeRole::Ordinary,
     contract: Contract {
         is_stateful: true,
+        is_delay: true,
         ..Contract::PURE
     },
     cost_class: CostClass::Free,
@@ -62,7 +78,7 @@ pub static PI_CONTROLLER: NodeDeclaration = NodeDeclaration {
                     max: 1.0e3,
                 },
             },
-            description: "Proportional gain: responds to the current error.",
+            description: "Proportional gain: responds to the previous error.",
         },
         ParamSpec {
             name: "ki",
@@ -112,14 +128,16 @@ static CONTROLLER_PORTS: Ports = Ports::fixed(
     &[PortSpec::new("out", SignalKind::Scalar, "The correction.")],
 );
 
-/// The accumulated error, and the error the last evaluation saw.
-///
-/// Only `integral` affects an output. `pending` is what `accept` will fold in,
-/// and holding it is what lets the integral move on commit rather than on
-/// evaluation -- see the type docs.
+/// Everything the output is computed from, so that none of it is the
+/// measurement arriving this evaluation.
 #[derive(Debug, Clone, PartialEq, Default)]
 struct Loop {
+    /// Accumulated error. Moves on commit.
     integral: f32,
+    /// The error the last committed token produced, which the proportional
+    /// term acts on.
+    last: f32,
+    /// The error this evaluation saw, waiting for a commit to fold it in.
     pending: f32,
     limit: f32,
 }
@@ -159,14 +177,16 @@ impl Node for PiController {
         let state = ctx.state_mut::<Loop>();
         state.pending = error;
         state.limit = limit;
-        let integral = state.integral;
+        // From state only. Reading `error` here would contradict `is_delay`.
+        let (integral, last) = (state.integral, state.last);
 
-        outputs.emit(Signal::Scalar(bias + kp * error + ki * integral));
+        outputs.emit(Signal::Scalar(bias + kp * last + ki * integral));
         Ok(())
     }
 
     fn accept(&self, ctx: &mut NodeCtx<'_>, _token: TokenId) {
         let state = ctx.state_mut::<Loop>();
         state.integral = (state.integral + state.pending).clamp(-state.limit, state.limit);
+        state.last = state.pending;
     }
 }

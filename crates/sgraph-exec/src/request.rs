@@ -16,7 +16,7 @@ use sgraph_format::ResolvedArgs;
 
 use crate::graph::{CompiledGraph, CompiledNode, ParamBinding};
 use crate::node::EvalError;
-use crate::params::{ParamSpec, ParamValue};
+use crate::params::{ParamSpec, ParamType, ParamValue};
 use crate::signal::Signal;
 
 /// Every node's parameter values for one request.
@@ -118,7 +118,13 @@ impl RequestParams {
                 "a source runs before the node reading it"
             );
 
-            let signal = outputs[source.node][source.port];
+            // A delay node's source has not run yet this evaluation, so this
+            // reads the previous one -- and on the first evaluation there is
+            // nothing, which the executor supplies as zero.
+            let signal = outputs[source.node]
+                .get(source.port)
+                .copied()
+                .unwrap_or(Signal::Scalar(0.0));
             let value = match signal {
                 Signal::Scalar(value) => f64::from(value),
                 Signal::Bool(value) => f64::from(value),
@@ -131,6 +137,18 @@ impl RequestParams {
             let spec = declaration
                 .param(plan.param)
                 .expect("a plan names a parameter its own declaration carries");
+
+            // A signal is continuous and an `int` knob is not, and a controller
+            // driving one is the ordinary case rather than a mistake -- Mirostat
+            // computes its `k` from a real-valued estimate. So a signal is
+            // rounded to nearest here, while a *literal* written as 40.5 is
+            // still rejected at load: that one is someone being wrong, not a
+            // control loop doing its job.
+            let value = match spec.ty {
+                ParamType::Int { .. } => value.round(),
+                _ => value,
+            };
+
             check(compiled, spec, value)?;
             slot.value = value;
         }
