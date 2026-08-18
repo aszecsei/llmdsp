@@ -14,7 +14,7 @@
 
 mod common;
 
-use common::{SNEAKY_ROLL, key_by_id, registry};
+use common::{SNEAKY_ROLL, backend, key_by_id, registry};
 use rand::RngCore;
 use sgraph_exec::{
     InstancePath, NodeRegistry, RequestState, SignalPool, StreamKey, StreamPosition, StreamRng,
@@ -234,7 +234,15 @@ fn draw_from(seed: u64, ids: &[&str], target: &str) -> f32 {
 
     let mut outputs = Vec::new();
     state
-        .apply(*index, node.as_ref(), &mut pool, &[], &[], &mut outputs)
+        .apply(
+            *index,
+            node.as_ref(),
+            &mut pool,
+            &mut backend(),
+            &[],
+            &[],
+            &mut outputs,
+        )
         .expect("no params");
     outputs[0].expect_scalar()
 }
@@ -276,5 +284,13 @@ fn a_node_that_draws_without_declaring_it_is_caught_rather_than_handed_a_stream(
 
     let mut pool = SignalPool::new(N_VOCAB);
     let mut outputs = Vec::new();
-    let _ = state.apply(index, node.as_ref(), &mut pool, &[], &[], &mut outputs);
+    let _ = state.apply(
+        index,
+        node.as_ref(),
+        &mut pool,
+        &mut backend(),
+        &[],
+        &[],
+        &mut outputs,
+    );
 }

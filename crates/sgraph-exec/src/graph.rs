@@ -51,6 +51,7 @@ use petgraph::algo::tarjan_scc;
 use petgraph::graph::{DiGraph, NodeIndex as PetIndex};
 use sgraph_format::{Arity, SignalKind, Workflow};
 
+use crate::backend::Capabilities;
 use crate::expand::{Endpoint, Expansion, FlatEdge, ScopedBinding, SubgraphResolver, expand};
 use crate::node::{CostClass, Node, NodeRole, PortSpec, SortRequirement};
 use crate::params::{BindingError, NarrowedLiteral, ParamSpec};
@@ -221,6 +222,22 @@ pub enum LoadError {
         "not root-conforming: a root workflow contains at least one Logits source, and this one contains none"
     )]
     RootHasNoSource,
+
+    #[error(
+        "this workflow is scoped to vocabulary {required:?}, and the loaded model is {model:?}"
+    )]
+    VocabMismatch { required: String, model: String },
+
+    #[error(
+        "this workflow declares a lookahead depth of {required}, and the loaded model offers          {available} scratch sequence(s). Depth is static because the context fixes its sequence          count at creation (section 4.4), so this cannot resolve itself at run time."
+    )]
+    LookaheadExceedsSequences { required: u32, available: u32 },
+
+    #[error("this workflow requires capability {name:?}, which the loaded model does not provide")]
+    CapabilityMissing { name: String },
+
+    #[error("this runtime knows no capability named {name:?}; it understands: {known}")]
+    UnknownCapability { name: String, known: String },
 }
 
 impl LoadError {
@@ -1105,6 +1122,62 @@ fn check_stream_keys(built: &[LoadedNode], errors: &mut Vec<LoadError>) {
 }
 
 // -------------------------------------------------------- root conformance
+
+/// Capability names a workflow may require of a model (section 6.3).
+///
+/// A closed set, so a typo is a load error rather than a requirement silently
+/// satisfied by nothing.
+pub const KNOWN_CAPABILITIES: &[&str] = &["scratch_sequences"];
+
+/// Checks a workflow's `constraints` against what the loaded model can do
+/// (section 6.3).
+///
+/// Separate from [`load`] because it asks a different question. Loading is
+/// about whether the workflow is coherent; this is about whether *this* model
+/// can run it, and the same file may pass against one model and fail against
+/// another. Section 6.3's requirement is that it fails here rather than "at
+/// token 200 with a garbled generation".
+pub fn check_capabilities(workflow: &Workflow, capabilities: &Capabilities) -> Vec<LoadError> {
+    let mut errors = Vec::new();
+    let constraints = &workflow.constraints;
+
+    if let Some(required) = &constraints.vocab_fingerprint {
+        if *required != capabilities.vocab_fingerprint {
+            errors.push(LoadError::VocabMismatch {
+                required: required.clone(),
+                model: capabilities.vocab_fingerprint.clone(),
+            });
+        }
+    }
+
+    for name in &constraints.capabilities {
+        if !KNOWN_CAPABILITIES.contains(&name.as_str()) {
+            errors.push(LoadError::UnknownCapability {
+                name: name.clone(),
+                known: KNOWN_CAPABILITIES.join(", "),
+            });
+            continue;
+        }
+        let provided = match name.as_str() {
+            "scratch_sequences" => capabilities.supports_scratch_sequences,
+            _ => unreachable!("checked against the known set above"),
+        };
+        if !provided {
+            errors.push(LoadError::CapabilityMissing { name: name.clone() });
+        }
+    }
+
+    // A depth of zero asks for nothing, so a model without scratch sequences
+    // runs a plain chain perfectly well.
+    if constraints.max_lookahead > capabilities.scratch_slots() {
+        errors.push(LoadError::LookaheadExceedsSequences {
+            required: constraints.max_lookahead,
+            available: capabilities.scratch_slots(),
+        });
+    }
+
+    errors
+}
 
 /// The root conformance profile of section 4.6, clause by clause.
 ///

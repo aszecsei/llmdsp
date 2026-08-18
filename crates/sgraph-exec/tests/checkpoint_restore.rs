@@ -8,7 +8,7 @@
 
 mod common;
 
-use common::{COUNTER, CounterState, registry};
+use common::{COUNTER, CounterState, backend, registry};
 use proptest::prelude::*;
 use sgraph_exec::{
     InstancePath, Node, NodeIndex, NodeState, RequestState, Signal, SignalPool, StateError, TokenId,
@@ -66,6 +66,7 @@ impl Fixture {
                 *index,
                 node.as_ref(),
                 &mut self.pool,
+                &mut backend(),
                 &[],
                 &[],
                 &mut self.outputs,
@@ -82,6 +83,7 @@ impl Fixture {
                 *index,
                 node.as_ref(),
                 &mut self.pool,
+                &mut backend(),
                 &[],
                 &[],
                 &mut self.outputs,
@@ -140,7 +142,15 @@ fn state_is_keyed_by_instance_path_so_two_instances_do_not_share_it() {
     let mut pool = SignalPool::new(N_VOCAB);
     let mut outputs = Vec::new();
     state
-        .apply(left_index, node.as_ref(), &mut pool, &[], &[], &mut outputs)
+        .apply(
+            left_index,
+            node.as_ref(),
+            &mut pool,
+            &mut backend(),
+            &[],
+            &[],
+            &mut outputs,
+        )
         .unwrap();
     assert_eq!(outputs[0].expect_scalar(), 2.0);
     state
@@ -148,6 +158,7 @@ fn state_is_keyed_by_instance_path_so_two_instances_do_not_share_it() {
             right_index,
             node.as_ref(),
             &mut pool,
+            &mut backend(),
             &[],
             &[],
             &mut outputs,

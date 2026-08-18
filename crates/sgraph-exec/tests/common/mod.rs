@@ -18,11 +18,21 @@
 
 use rand::RngCore;
 use sgraph_exec::{
-    Contract, CostClass, EvalCtx, EvalError, NameSpace, Node, NodeConfig, NodeCtx, NodeDeclaration,
-    NodeRegistry, NodeRole, NodeState, Outputs, ParamSpec, ParamType, PortSpec, Ports, Signal,
-    SignalPool, SortRequirement, TokenId,
+    Candidate, Contract, CostClass, EvalCtx, EvalError, FakeBackend, NameSpace, Node, NodeConfig,
+    NodeCtx, NodeDeclaration, NodeRegistry, NodeRole, NodeState, Outputs, ParamSpec, ParamType,
+    PortSpec, Ports, Signal, SignalPool, SortRequirement, TokenId,
 };
 use sgraph_format::{Range, SignalKind};
+
+/// A backend for a test that does not care what the distribution is. Fresh
+/// each time, so nothing leaks between assertions.
+pub fn backend() -> FakeBackend {
+    FakeBackend::new(N_VOCAB)
+}
+
+/// Small enough to read in a failure message, large enough that a gate has
+/// something to gate.
+pub const N_VOCAB: usize = 32;
 
 /// A registry holding every fixture node below.
 pub fn registry() -> NodeRegistry {
@@ -644,12 +654,25 @@ impl Node for Logits {
 
     fn apply(
         &self,
-        _ctx: &mut EvalCtx<'_>,
+        ctx: &mut EvalCtx<'_>,
         pool: &mut SignalPool,
         _inputs: &[Signal],
         outputs: &mut Outputs<'_>,
     ) -> Result<(), EvalError> {
-        outputs.emit(Signal::Dist(pool.alloc_dist()));
+        // Reads the row the executor already decoded, rather than running a
+        // pass of its own. Section 7 puts the decode loop above the sampler
+        // layer, so a source consumes what the runtime produced.
+        let handle = pool.alloc_dist();
+        let row: Vec<f32> = ctx.backend().logits(0).to_vec();
+        let candidates = &mut pool.dist_mut(handle).entries;
+        for (id, logit) in row.into_iter().enumerate() {
+            candidates.push(Candidate {
+                id: id as TokenId,
+                logit,
+                p: 0.0,
+            });
+        }
+        outputs.emit(Signal::Dist(handle));
         Ok(())
     }
 }

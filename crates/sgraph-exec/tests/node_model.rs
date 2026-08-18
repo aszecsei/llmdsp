@@ -8,7 +8,7 @@
 
 mod common;
 
-use common::{COUNTER, MISTYPED, REQUIRE_NON_EMPTY, SCALE, SILENT, registry};
+use common::{COUNTER, MISTYPED, REQUIRE_NON_EMPTY, SCALE, SILENT, backend, registry};
 use sgraph_exec::{
     BindingError, BuildError, Candidate, Contract, CostClass, EvalError, InstancePath, NodeConfig,
     NodeRegistry, ParamError, ParamSpec, ParamType, ParamValue, RequestState, Signal, SignalPool,
@@ -198,7 +198,15 @@ fn a_structural_parameter_changes_the_node_that_is_built() {
             .insert(path.clone(), &key, node.as_ref())
             .expect("fresh path");
         let mut outputs = Vec::new();
-        let result = state.apply(index, node.as_ref(), &mut pool, &[empty], &[], &mut outputs);
+        let result = state.apply(
+            index,
+            node.as_ref(),
+            &mut pool,
+            &mut backend(),
+            &[empty],
+            &[],
+            &mut outputs,
+        );
 
         assert_eq!(result.is_err(), expect_error, "on_empty = {variant}");
     }
@@ -304,6 +312,7 @@ fn a_node_reads_the_value_resolved_for_this_evaluation_not_its_default() {
             index,
             node.as_ref(),
             &mut pool,
+            &mut backend(),
             &[Signal::Dist(handle)],
             &[ParamValue {
                 name: "factor",
@@ -335,6 +344,7 @@ fn reading_an_unresolved_parameter_is_an_executor_bug_and_says_so() {
         index,
         node.as_ref(),
         &mut pool,
+        &mut backend(),
         &[handle],
         &[],
         &mut outputs,
@@ -361,7 +371,15 @@ fn a_node_that_leaves_an_output_port_unwritten_is_caught_d11() {
         .insert(path.clone(), &key, node.as_ref())
         .expect("fresh path");
     let mut outputs = Vec::new();
-    let _ = state.apply(index, node.as_ref(), &mut pool, &[], &[], &mut outputs);
+    let _ = state.apply(
+        index,
+        node.as_ref(),
+        &mut pool,
+        &mut backend(),
+        &[],
+        &[],
+        &mut outputs,
+    );
 }
 
 #[test]
@@ -384,7 +402,15 @@ fn emitting_the_wrong_signal_type_names_the_node_at_fault_not_its_consumer() {
         .insert(path.clone(), &key, node.as_ref())
         .expect("fresh path");
     let mut outputs = Vec::new();
-    let _ = state.apply(index, node.as_ref(), &mut pool, &[], &[], &mut outputs);
+    let _ = state.apply(
+        index,
+        node.as_ref(),
+        &mut pool,
+        &mut backend(),
+        &[],
+        &[],
+        &mut outputs,
+    );
 }
 
 #[test]
@@ -401,7 +427,15 @@ fn supplying_the_wrong_number_of_inputs_is_caught_before_the_node_runs() {
         .insert(path.clone(), &key, node.as_ref())
         .expect("fresh path");
     let mut outputs = Vec::new();
-    let _ = state.apply(index, node.as_ref(), &mut pool, &[], &[], &mut outputs);
+    let _ = state.apply(
+        index,
+        node.as_ref(),
+        &mut pool,
+        &mut backend(),
+        &[],
+        &[],
+        &mut outputs,
+    );
 }
 
 // ------------------------------------------------------------------ errors
@@ -423,7 +457,15 @@ fn an_evaluation_error_names_the_instance_that_produced_it() {
         .expect("fresh path");
     let mut outputs = Vec::new();
     let error = state
-        .apply(index, node.as_ref(), &mut pool, &[empty], &[], &mut outputs)
+        .apply(
+            index,
+            node.as_ref(),
+            &mut pool,
+            &mut backend(),
+            &[empty],
+            &[],
+            &mut outputs,
+        )
         .expect_err("on_empty defaults to error");
 
     assert_eq!(

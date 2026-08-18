@@ -35,6 +35,7 @@ use std::any::{Any, type_name};
 use std::collections::HashMap;
 use std::fmt::{self, Debug};
 
+use crate::backend::Backend;
 use crate::node::{EvalCtx, EvalError, Node, NodeCtx, Outputs};
 use crate::params::ParamValue;
 use crate::path::InstancePath;
@@ -318,11 +319,13 @@ impl RequestState {
     /// signal, so a node that emits nothing for a port is a bug that would
     /// otherwise surface as a stale handle much later.
     #[track_caller]
+    #[allow(clippy::too_many_arguments)]
     pub fn apply(
         &mut self,
         index: NodeIndex,
         node: &dyn Node,
         pool: &mut SignalPool,
+        backend: &mut dyn Backend,
         inputs: &[Signal],
         params: &[ParamValue],
         outputs: &mut Vec<Signal>,
@@ -348,6 +351,7 @@ impl RequestState {
                 slot.rng.as_mut(),
             ),
             params,
+            backend,
         );
         let mut sink = Outputs::new(&slot.path, slot.node_type, ports.outputs(), outputs);
         node.apply(&mut ctx, pool, inputs, &mut sink)?;

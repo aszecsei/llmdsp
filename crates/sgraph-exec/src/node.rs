@@ -30,6 +30,7 @@ use std::ops::{Deref, DerefMut};
 
 use sgraph_format::{Arity, Range, SignalKind};
 
+use crate::backend::Backend;
 use crate::params::{ParamError, ParamSpec, ParamType, ParamValue, ParamValues};
 use crate::path::InstancePath;
 use crate::pool::SignalPool;
@@ -591,25 +592,41 @@ fn stateless(node_type: &str) -> ! {
     )
 }
 
-/// [`NodeCtx`] plus the parameter values resolved for this evaluation.
+/// [`NodeCtx`] plus what only an evaluation has: resolved parameter values and
+/// the backend.
 ///
 /// Derefs to `NodeCtx`, so `apply` reaches state and RNG the same way `accept`
-/// does while the extra capability stays visible in the signature.
+/// does while the extra capability stays visible in the signature. Neither
+/// parameters nor the backend appear in `accept`, and for the same reason:
+/// commit is not an evaluation, so there is no distribution to read and no
+/// defined value for a signal-driven parameter.
 pub struct EvalCtx<'a> {
     node: NodeCtx<'a>,
     params: ParamValues<'a>,
+    backend: &'a mut dyn Backend,
 }
 
 impl<'a> EvalCtx<'a> {
-    pub fn new(node: NodeCtx<'a>, params: &'a [ParamValue]) -> Self {
+    pub fn new(node: NodeCtx<'a>, params: &'a [ParamValue], backend: &'a mut dyn Backend) -> Self {
         Self {
             node,
             params: ParamValues::new(params),
+            backend,
         }
     }
 
     pub fn params(&self) -> ParamValues<'a> {
         self.params
+    }
+
+    /// The backend this request runs against.
+    ///
+    /// A source reads the row the executor already decoded; `Decode` at M5 runs
+    /// its own pass on a forked sequence. Section 7 puts both above the sampler
+    /// layer, which is why they reach a node through here rather than through
+    /// anything the backend's own chain provides.
+    pub fn backend(&mut self) -> &mut dyn Backend {
+        self.backend
     }
 }
 
