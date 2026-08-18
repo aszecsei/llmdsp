@@ -7,7 +7,7 @@
 
 use std::path::PathBuf;
 
-use sgraph_llama::{Context, Model, Result};
+use sgraph_llama::{Context, ContextParams, Model, OutputPositions, Result};
 
 fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
@@ -29,13 +29,19 @@ fn main() -> Result<()> {
     println!("model     {}", model.describe());
     println!("n_vocab   {}", vocab.n_tokens());
 
-    let mut ctx = Context::new(&model, 2048, 1)?;
+    let mut ctx = Context::new(
+        &model,
+        ContextParams {
+            n_ctx: 2048,
+            ..ContextParams::default()
+        },
+    )?;
     println!("n_ctx     {}", ctx.n_ctx());
 
-    let mut tokens = vocab.tokenize(&prompt, true)?;
+    let tokens = vocab.tokenize(&prompt, true)?;
     println!("prompt    {prompt:?} -> {} tokens", tokens.len());
 
-    ctx.decode(&mut tokens)?;
+    ctx.decode(0, &tokens, 0, OutputPositions::Last)?;
     let logits = ctx.logits_ith(-1)?; // -1 = last output
 
     let mut ranked: Vec<(usize, f32)> = logits.iter().copied().enumerate().collect();

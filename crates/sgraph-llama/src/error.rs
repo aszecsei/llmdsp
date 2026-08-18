@@ -25,6 +25,35 @@ pub enum LlamaError {
 
     #[error("path contains an interior NUL and cannot cross the C boundary: {0}")]
     PathNul(PathBuf),
+
+    #[error("a forward pass needs at least one token")]
+    EmptyBatch,
+
+    /// Only ever raised for a request wanting *every* position's logits. A run
+    /// wanting only the last is split across passes instead, which is
+    /// transparent; splitting one that wants all of them would leave a later
+    /// chunk having overwritten the rows an earlier one produced.
+    #[error(
+        "{got} tokens exceed the context's logical batch size of {limit}, and every position's \
+         logits were requested; raise n_batch or shorten the run"
+    )]
+    BatchTooLarge { got: usize, limit: usize },
+
+    #[error("sequence {seq} does not exist, or has already been released")]
+    UnknownSequence { seq: u32 },
+
+    #[error(
+        "no scratch sequence is free: this context was created with {max} parallel sequences, \
+         and one of them is the live sequence"
+    )]
+    NoScratchSequence { max: u32 },
+
+    #[error(
+        "this memory cannot remove a partial sequence, so sequence {seq} cannot be cut back to \
+         position {position}; that is the recurrent-architecture case, where a whole sequence \
+         can be dropped but its tail cannot"
+    )]
+    PartialRemovalUnsupported { seq: u32, position: usize },
 }
 
 pub type Result<T> = std::result::Result<T, LlamaError>;

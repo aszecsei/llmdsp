@@ -839,6 +839,10 @@ version = "0.0.0"
 dependencies = [
  "bindgen",
  "cmake",
+ "serde_json",
+ "sgraph-exec",
+ "sgraph-format",
+ "sha2",
  "thiserror",
 ]
 
