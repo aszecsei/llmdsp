@@ -1,0 +1,17 @@
+[package]
+name = "sgraph-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "sgraph"
+path = "src/main.rs"
+
+[dependencies]
+sgraph-format.workspace = true
+sgraph-exec.workspace = true
+sgraph-llama.workspace = true
+clap.workspace = true
+anyhow.workspace = true
