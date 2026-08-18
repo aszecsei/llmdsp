@@ -1,0 +1,20 @@
+[package]
+name = "sgraph-llama"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[features]
+default = []
+cuda = []
+
+[dependencies]
+thiserror.workspace = true
+
+[build-dependencies]
+bindgen.workspace = true
+cmake.workspace = true
+
+[[example]]
+name = "spike"
