@@ -14,13 +14,17 @@
 //! is doing that forever, which is what
 //! [`Limits::max_consecutive_empty_commits`] bounds.
 //!
-//! # The sequence is the prompt plus what was committed
+//! # The sequence is its prefix plus what was committed
 //!
 //! Held as an invariant at every point, and asserted: after each iteration
-//! `backend.position(live)` equals the prompt length plus the number of tokens
-//! emitted. That is what makes a request's final state meaningful to anything
-//! that reads it afterwards -- a follow-up turn, a checkpoint, a diff against a
-//! golden.
+//! `backend.position(live)` equals what the sequence started with plus the
+//! number of tokens emitted. That is what makes a request's final state
+//! meaningful to anything that reads it afterwards -- a follow-up turn, a
+//! checkpoint, a diff against a golden.
+//!
+//! "What it started with" is the prompt for an ordinary request, and the kept
+//! prefix plus the prompt for one that [continues](Request::continuing) a
+//! sequence another request left behind.
 //!
 //! Maintaining it is why the executor cuts the proposal *before* decoding
 //! rather than appending the whole chunk and rolling the tail back out. The M0
@@ -55,6 +59,32 @@ use crate::state::{NodeIndex, RequestState};
 
 // ---------------------------------------------------------------- request
 
+/// What the model's sequence already holds when a request starts.
+///
+/// A request is a self-contained unit of work either way -- fresh node state,
+/// fresh streams, its own arguments. This is only about the KV cache, which is
+/// the one thing worth carrying between two of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Prefix {
+    /// Nothing. The sequence is cleared and the prompt is the whole context, so
+    /// the request depends on nothing but its own record -- which is what
+    /// section 8's reproducibility rests on.
+    #[default]
+    Fresh,
+
+    /// Whatever is there. The prompt extends the sequence rather than replacing
+    /// it, so the second turn of a conversation costs one turn's prefill
+    /// instead of the whole conversation's.
+    ///
+    /// The caller owns the correspondence: nothing here can check that what is
+    /// in the sequence is really a prefix of what this request means to
+    /// condition on, because the sequence holds tokens and the intent is
+    /// somewhere else entirely. A caller that gets it wrong gets a generation
+    /// conditioned on the wrong thing, silently. Truncate to the shared prefix
+    /// before starting, and hand over only what follows it.
+    Kept,
+}
+
 /// One generation request: what to condition on, and when to stop.
 ///
 /// Separate from the workflow, which says *how* to sample. The same graph
@@ -67,6 +97,7 @@ pub struct Request {
     args: ResolvedArgs,
     stop_tokens: Vec<TokenId>,
     limits: Option<Limits>,
+    prefix: Prefix,
 }
 
 impl Request {
@@ -81,7 +112,17 @@ impl Request {
             args: ResolvedArgs::new(),
             stop_tokens: Vec::new(),
             limits: None,
+            prefix: Prefix::Fresh,
         }
+    }
+
+    /// Keeps what the sequence already holds instead of clearing it.
+    ///
+    /// The prompt then names only the tokens that follow it. See [`Prefix`] for
+    /// what the caller takes on by saying so.
+    pub fn continuing(mut self) -> Self {
+        self.prefix = Prefix::Kept;
+        self
     }
 
     /// Fixes every RNG stream in the graph (section 8). Two requests with the
@@ -217,7 +258,9 @@ pub struct Executor<'a> {
     sort_input: Vec<Option<usize>>,
 
     live: SeqId,
-    prompt_length: usize,
+    /// What the sequence holds before the first token is committed: whatever
+    /// was kept, plus the prompt.
+    base_length: usize,
     max_tokens: usize,
     stop_tokens: Vec<TokenId>,
 
@@ -274,7 +317,13 @@ impl<'a> Executor<'a> {
         let sort_input = graph.nodes().iter().map(dist_input_to_sort).collect();
 
         let live = backend.live();
-        backend.truncate(live, 0)?;
+        let kept = match request.prefix {
+            Prefix::Fresh => {
+                backend.truncate(live, 0)?;
+                0
+            }
+            Prefix::Kept => backend.position(live)?,
+        };
         backend.decode(live, &request.prompt, LogitsFor::Last)?;
 
         Ok(Self {
@@ -293,7 +342,7 @@ impl<'a> Executor<'a> {
             sort_input,
             sink,
             live,
-            prompt_length: request.prompt.len(),
+            base_length: kept + request.prompt.len(),
             max_tokens: request.max_tokens,
             stop_tokens: request.stop_tokens.clone(),
             emitted: Vec::new(),
@@ -352,8 +401,8 @@ impl<'a> Executor<'a> {
         }
         debug_assert_eq!(
             self.backend.position(self.live).unwrap_or_default(),
-            self.prompt_length + self.emitted.len(),
-            "the live sequence must hold the prompt and exactly what was committed"
+            self.base_length + self.emitted.len(),
+            "the live sequence must hold its prefix, the prompt, and exactly what was committed"
         );
 
         if stop.is_none() {

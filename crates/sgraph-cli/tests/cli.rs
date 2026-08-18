@@ -10,8 +10,9 @@
 //! cargo test -p sgraph-cli -- --ignored     # needs a GGUF
 //! ```
 
+use std::io::Write;
 use std::path::PathBuf;
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 /// Fixtures live beside these tests; the corpus lives at the repository root
 /// and is checked here because a corpus nothing validates is a corpus that
@@ -358,4 +359,128 @@ fn a_stop_token_ends_the_run_and_is_not_in_the_output() {
 
     assert!(!tokens.contains(&8181), "{tokens:?}");
     assert_eq!(record["stop"], "stopped at token 8181");
+}
+
+// -------------------------------------------------------------------- chat
+
+/// Drives a session by feeding it lines, the way a person would type them.
+fn chat(turns: &[&str], extra: &[&str]) -> Run {
+    let model = model();
+    let mut args = vec![
+        "chat",
+        "--quiet",
+        "--model",
+        model.to_str().expect("utf-8 path"),
+        "--workflow",
+        FLAT,
+        "--seed",
+        "42",
+        "--max-tokens",
+        "24",
+        "--gpu-layers",
+        "0",
+        "--ctx",
+        "1024",
+    ];
+    args.extend_from_slice(extra);
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_sgraph"))
+        .args(&args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("the binary was built by the test harness");
+    {
+        let stdin = child.stdin.as_mut().expect("piped");
+        for turn in turns {
+            writeln!(stdin, "{turn}").expect("writes");
+        }
+    }
+    let output = child.wait_with_output().expect("finishes");
+    Run {
+        ok: output.status.success(),
+        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+    }
+}
+
+/// The `(N tokens, K reused)` note each turn ends with.
+fn reused(stderr: &str) -> Vec<usize> {
+    stderr
+        .lines()
+        .filter_map(|line| line.split_once(" tokens, "))
+        .filter_map(|(_, tail)| tail.strip_suffix(" reused)"))
+        .filter_map(|count| count.parse().ok())
+        .collect()
+}
+
+#[test]
+#[ignore = "needs a GGUF; run with --ignored"]
+fn a_conversation_reuses_the_cache_it_already_built() {
+    // The reason a turn is cheap: everything before this turn is already in the
+    // model's memory, so only the new part is prefilled. The first turn has
+    // nothing to reuse and the second has most of what the first left.
+    let run = chat(&["Name one color.", "And another."], &[]);
+
+    assert!(run.ok, "{}", run.stderr);
+    let reused = reused(&run.stderr);
+    assert_eq!(reused.len(), 2, "two turns: {}", run.stderr);
+    assert_eq!(reused[0], 0, "nothing was there to reuse");
+    assert!(
+        reused[1] > 0,
+        "the second turn reuses the first: {reused:?}"
+    );
+}
+
+#[test]
+#[ignore = "needs a GGUF; run with --ignored"]
+fn reset_drops_the_conversation_and_the_cache_with_it() {
+    let run = chat(&["Name one color.", "/reset", "And another."], &[]);
+
+    assert!(run.ok, "{}", run.stderr);
+    assert!(run.stderr.contains("(cleared)"), "{}", run.stderr);
+
+    let reused = reused(&run.stderr);
+    assert_eq!(reused.len(), 2);
+    assert_eq!(
+        reused[1], 0,
+        "after a reset the next turn starts from nothing: {reused:?}"
+    );
+}
+
+#[test]
+#[ignore = "needs a GGUF; run with --ignored"]
+fn a_session_replies_on_stdout_and_says_everything_else_on_stderr() {
+    // So a transcript can be piped somewhere without the prompts and the token
+    // counts coming with it.
+    let run = chat(&["Name one color."], &[]);
+
+    assert!(run.ok, "{}", run.stderr);
+    assert!(!run.stdout.trim().is_empty(), "the reply went somewhere");
+    assert!(!run.stdout.contains("tokens,"), "{}", run.stdout);
+    assert!(run.stderr.contains("> "), "the prompt is commentary");
+}
+
+#[test]
+#[ignore = "needs a GGUF; run with --ignored"]
+fn a_system_message_opens_the_conversation_and_survives_a_reset() {
+    let run = chat(
+        &["Hello.", "/reset", "Hello again."],
+        &["--system", "You always answer in exactly one word."],
+    );
+
+    assert!(run.ok, "{}", run.stderr);
+    assert_eq!(reused(&run.stderr).len(), 2, "both turns ran");
+}
+
+#[test]
+#[ignore = "needs a GGUF; run with --ignored"]
+fn one_seed_and_one_script_replay_the_whole_session() {
+    // Section 8, applied to a conversation rather than a completion: the same
+    // seed and the same messages produce the same transcript, which is what
+    // makes a chat bug reportable.
+    let script = ["Name one color.", "And another."];
+
+    assert_eq!(chat(&script, &[]).stdout, chat(&script, &[]).stdout);
 }

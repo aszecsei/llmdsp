@@ -29,6 +29,15 @@ pub enum LlamaError {
     #[error("a forward pass needs at least one token")]
     EmptyBatch,
 
+    #[error(
+        "this model carries no chat template, so there is no turn structure to render; it was \
+         published as a base model rather than a chat model"
+    )]
+    NoChatTemplate,
+
+    #[error("could not render the conversation: {reason}")]
+    ChatTemplate { reason: String },
+
     /// Only ever raised for a request wanting *every* position's logits. A run
     /// wanting only the last is split across passes instead, which is
     /// transparent; splitting one that wants all of them would leave a later

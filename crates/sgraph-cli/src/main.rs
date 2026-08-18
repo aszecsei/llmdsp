@@ -4,6 +4,7 @@
 //! do? Is it well formed, and what will it cost? And which artifact, exactly,
 //! produced this output? The last one is `hash`, and it is why D15 exists.
 
+mod chat;
 mod report;
 mod run;
 mod source;
@@ -41,6 +42,9 @@ struct Cli {
 enum Command {
     /// Generate from a model, shaped by a workflow.
     Run(run::Args),
+
+    /// Hold a conversation, shaped by a workflow.
+    Chat(chat::Args),
 
     /// Load a workflow and report everything wrong with it.
     Validate(ValidateArgs),
@@ -94,6 +98,7 @@ fn main() -> Result<ExitCode> {
 
     match cli.command {
         Command::Run(args) => run::execute(&args).map(|()| ExitCode::SUCCESS),
+        Command::Chat(args) => chat::execute(&args).map(|()| ExitCode::SUCCESS),
         Command::Validate(args) => validate(&args),
         Command::Hash(args) => hash(&args).map(|()| ExitCode::SUCCESS),
     }

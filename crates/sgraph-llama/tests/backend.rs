@@ -14,7 +14,7 @@
 use std::path::PathBuf;
 
 use sgraph_exec::{Backend, BackendError, Executor, LogitsFor, NoSubgraphs, Request, palette};
-use sgraph_llama::{Context, ContextParams, LlamaBackend, Model};
+use sgraph_llama::{ChatMessage, Context, ContextParams, LlamaBackend, Model};
 
 /// Where the model comes from. An env var first, so the suite is not tied to
 /// one file; the checked-in default is the model the M0 work has been run
@@ -499,4 +499,70 @@ fn one_seed_and_one_prompt_reproduce_exactly() {
     let second = generate(&mut backend);
 
     assert_eq!(first, second);
+}
+
+// ------------------------------------------------------------------- chat
+
+#[test]
+#[ignore = "needs a GGUF; run with --ignored"]
+fn a_conversation_renders_through_the_models_own_template() {
+    let model = model();
+    let rendered = model
+        .render_chat(
+            &[ChatMessage::system("Be brief."), ChatMessage::user("Hello")],
+            true,
+        )
+        .expect("a chat model renders");
+
+    assert!(rendered.contains("Be brief."), "{rendered:?}");
+    assert!(rendered.contains("Hello"), "{rendered:?}");
+    assert!(
+        rendered.trim_end().ends_with("assistant"),
+        "an opened reply ends where the assistant starts speaking: {rendered:?}"
+    );
+}
+
+#[test]
+fn a_conversation_is_a_list_of_roles_and_content() {
+    // No model needed: the constructors are the whole surface.
+    assert_eq!(ChatMessage::user("hi").role, "user");
+    assert_eq!(ChatMessage::assistant("ho").content, "ho");
+    assert_eq!(ChatMessage::system("x"), ChatMessage::new("system", "x"));
+}
+
+#[test]
+#[ignore = "needs a GGUF; run with --ignored"]
+fn a_chat_prompt_begins_with_the_models_bos() {
+    // The bug this method exists for. llama.cpp matches a chat template to a
+    // built-in family rather than interpreting the model's Jinja, so a template
+    // that opens with `bos_token` loses it -- and the tokenizer will not put it
+    // back, because it declares `add_bos = false` on the assumption that the
+    // template did. Without this the first token the model samples is the end
+    // of its own turn.
+    let model = model();
+    let tokens = model
+        .tokenize_chat(&[ChatMessage::user("Hello")], true)
+        .expect("renders and tokenizes");
+
+    assert_eq!(tokens.first().copied(), Some(model.vocab().bos()));
+    assert_eq!(
+        tokens.iter().filter(|t| **t == model.vocab().bos()).count(),
+        1,
+        "and exactly one, not one per rendering"
+    );
+}
+
+#[test]
+#[ignore = "needs a GGUF; run with --ignored"]
+fn the_tokens_that_end_a_turn_are_more_than_the_end_of_sequence() {
+    // A chat-tuned model ends a turn on something that is usually neither EOS
+    // nor EOT, which is why the whole set is what a request stops at.
+    let model = model();
+    let ending = model.vocab().end_of_generation_tokens();
+
+    assert!(ending.contains(&model.vocab().eos()), "{ending:?}");
+    assert!(
+        ending.len() > 1,
+        "a chat model ends a turn on more than one token: {ending:?}"
+    );
 }

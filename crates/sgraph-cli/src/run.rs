@@ -58,11 +58,13 @@ pub struct Args {
     #[arg(long = "stop", value_name = "TOKEN")]
     pub stop: Vec<TokenId>,
 
-    /// Generate past the model's end-of-sequence token.
+    /// Generate past the tokens the model uses to end a generation.
     #[arg(long)]
     pub ignore_eos: bool,
 
-    #[arg(long, default_value_t = 4096)]
+    /// Context window. The same default `chat` uses, so the two do not
+    /// surprise each other.
+    #[arg(long, default_value_t = 8192)]
     pub ctx: u32,
 
     /// Sequence slots. Fixed at context creation, so it bounds the lookahead
@@ -119,7 +121,10 @@ pub fn execute(args: &Args) -> Result<()> {
         .with_args(resolved.clone())
         .stopping_at(&args.stop);
     if !args.ignore_eos {
-        request = request.stopping_at(&[model.vocab().eos()]);
+        // The whole set rather than EOS alone: a chat-tuned model ends a turn
+        // on something that is often neither EOS nor EOT, and stopping only at
+        // EOS runs straight through the end of the reply.
+        request = request.stopping_at(&model.vocab().end_of_generation_tokens());
     }
 
     let mut executor = Executor::start(&graph, &mut backend, &request)?;

@@ -127,6 +127,145 @@ impl Model {
         }
     }
 
+    /// The chat template the model was published with, if it has one.
+    ///
+    /// A base model has none, which is not a defect -- it is a model that was
+    /// never trained on a conversation and has no turn structure to render.
+    pub fn chat_template(&self) -> Option<&str> {
+        let raw = unsafe { ffi::llama_model_chat_template(self.raw.as_ptr(), std::ptr::null()) };
+        if raw.is_null() {
+            return None;
+        }
+        // Borrowed from the model's own metadata, which lives as long as it
+        // does, so the lifetime on the return is honest rather than convenient.
+        unsafe { std::ffi::CStr::from_ptr(raw) }.to_str().ok()
+    }
+
+    /// Renders a conversation into the single string the model expects.
+    ///
+    /// `open_reply` appends whatever marks the start of an assistant turn,
+    /// which is what makes the model continue as the assistant rather than
+    /// carrying on as the user.
+    ///
+    /// llama.cpp's renderer is not a Jinja engine -- it recognizes a fixed set
+    /// of known templates -- so a model carrying an unusual one is refused here
+    /// rather than rendered wrongly.
+    pub fn render_chat(&self, messages: &[ChatMessage], open_reply: bool) -> Result<String> {
+        let Some(template) = self.chat_template() else {
+            return Err(LlamaError::NoChatTemplate);
+        };
+        let template = CString::new(template).map_err(|_| LlamaError::ChatTemplate {
+            reason: "the model's chat template contains an interior NUL".to_string(),
+        })?;
+
+        // Owned copies, because the C structs hold borrowed pointers and both
+        // halves have to outlive the call.
+        let owned: Vec<(CString, CString)> = messages
+            .iter()
+            .map(|message| {
+                let role =
+                    CString::new(message.role.as_str()).map_err(|_| LlamaError::ChatTemplate {
+                        reason: "a message role contains an interior NUL".to_string(),
+                    })?;
+                let content = CString::new(message.content.as_str()).map_err(|_| {
+                    LlamaError::ChatTemplate {
+                        reason: "a message contains an interior NUL".to_string(),
+                    }
+                })?;
+                Ok((role, content))
+            })
+            .collect::<Result<_>>()?;
+        let chat: Vec<ffi::llama_chat_message> = owned
+            .iter()
+            .map(|(role, content)| ffi::llama_chat_message {
+                role: role.as_ptr(),
+                content: content.as_ptr(),
+            })
+            .collect();
+
+        // The header recommends twice the total message length; the call
+        // returns the size it wanted when that is not enough, so a short guess
+        // costs one retry rather than a wrong answer.
+        let estimate: usize = messages
+            .iter()
+            .map(|message| message.role.len() + message.content.len())
+            .sum::<usize>()
+            * 2
+            + 256;
+        let mut buffer = vec![0u8; estimate];
+
+        let mut needed = self.apply_template(&template, &chat, open_reply, &mut buffer);
+        if needed > buffer.len() as i32 {
+            buffer.resize(needed as usize, 0);
+            needed = self.apply_template(&template, &chat, open_reply, &mut buffer);
+        }
+        if needed < 0 {
+            return Err(LlamaError::ChatTemplate {
+                reason: format!(
+                    "llama.cpp does not recognize this model's chat template (code {needed}); it \
+                     matches templates by shape rather than interpreting them"
+                ),
+            });
+        }
+
+        buffer.truncate(needed as usize);
+        String::from_utf8(buffer).map_err(|error| LlamaError::ChatTemplate {
+            reason: format!("the rendered conversation is not valid UTF-8: {error}"),
+        })
+    }
+
+    /// Renders a conversation and tokenizes it, ready to decode.
+    ///
+    /// Not simply `tokenize(render_chat(..))`, and the difference is not
+    /// cosmetic. llama.cpp matches a chat template to a built-in family rather
+    /// than interpreting the model's own Jinja, so the rendering reproduces the
+    /// turn structure but not the preamble around it. A model whose template
+    /// opens with `bos_token` -- and whose tokenizer therefore declares
+    /// `add_bos = false`, because the template was meant to handle it -- comes
+    /// out of that with no BOS at all.
+    ///
+    /// The effect is not subtle. Observed on MiniCPM5: without the BOS the
+    /// first token the model samples is the end of its own turn, and the reply
+    /// is empty. With it, the same prompt answers the question.
+    ///
+    /// So the rule here is that a chat prompt begins with the model's BOS if it
+    /// has one and the rendering did not already produce it. `add_special` is
+    /// left off, so exactly one thing decides.
+    pub fn tokenize_chat(
+        &self,
+        messages: &[ChatMessage],
+        open_reply: bool,
+    ) -> Result<Vec<ffi::llama_token>> {
+        let vocab = self.vocab();
+        let rendered = self.render_chat(messages, open_reply)?;
+        let mut tokens = vocab.tokenize(&rendered, false)?;
+
+        let bos = vocab.bos();
+        if bos != ffi::LLAMA_TOKEN_NULL && tokens.first() != Some(&bos) {
+            tokens.insert(0, bos);
+        }
+        Ok(tokens)
+    }
+
+    fn apply_template(
+        &self,
+        template: &CString,
+        chat: &[ffi::llama_chat_message],
+        open_reply: bool,
+        buffer: &mut [u8],
+    ) -> i32 {
+        unsafe {
+            ffi::llama_chat_apply_template(
+                template.as_ptr(),
+                chat.as_ptr(),
+                chat.len(),
+                open_reply,
+                buffer.as_mut_ptr().cast(),
+                buffer.len() as i32,
+            )
+        }
+    }
+
     pub fn describe(&self) -> String {
         let mut buf = vec![0u8; 256];
         let n =
@@ -147,6 +286,39 @@ impl Drop for Model {
 unsafe impl Send for Model {}
 unsafe impl Sync for Model {}
 
+/// One turn of a conversation, as a chat template consumes it.
+///
+/// `role` is the template's vocabulary rather than ours -- "system", "user",
+/// "assistant" for every template llama.cpp recognizes -- so it stays a string
+/// instead of becoming an enum this crate would have to keep in step with
+/// whatever the next template family calls things.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChatMessage {
+    pub role: String,
+    pub content: String,
+}
+
+impl ChatMessage {
+    pub fn new(role: impl Into<String>, content: impl Into<String>) -> Self {
+        Self {
+            role: role.into(),
+            content: content.into(),
+        }
+    }
+
+    pub fn system(content: impl Into<String>) -> Self {
+        Self::new("system", content)
+    }
+
+    pub fn user(content: impl Into<String>) -> Self {
+        Self::new("user", content)
+    }
+
+    pub fn assistant(content: impl Into<String>) -> Self {
+        Self::new("assistant", content)
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct Vocab<'m> {
     raw: *const ffi::llama_vocab,
@@ -164,6 +336,19 @@ impl<'m> Vocab<'m> {
 
     pub fn eos(&self) -> ffi::llama_token {
         unsafe { ffi::llama_vocab_eos(self.raw) }
+    }
+
+    /// Every token the model treats as ending a generation.
+    ///
+    /// A scan, because llama.cpp exposes the predicate and not the set. Worth
+    /// the pass over the vocabulary: a chat-tuned model typically ends a turn
+    /// on something that is neither EOS nor EOT -- `<|im_end|>` and friends --
+    /// and a caller that stops only at EOS generates straight through the end
+    /// of the reply and keeps going as the user.
+    pub fn end_of_generation_tokens(&self) -> Vec<ffi::llama_token> {
+        (0..self.n_tokens())
+            .filter(|token| unsafe { ffi::llama_vocab_is_eog(self.raw, *token) })
+            .collect()
     }
 
     pub fn tokenize(&self, text: &str, add_special: bool) -> Result<Vec<ffi::llama_token>> {

@@ -418,6 +418,86 @@ fn buffers_are_recycled_rather_than_accumulated() {
     assert_eq!(peak(2), peak(40));
 }
 
+// ---------------------------------------------------------------- prefixes
+
+#[test]
+fn a_fresh_request_clears_whatever_the_last_one_left() {
+    // The default, and what section 8's reproducibility rests on: a request
+    // conditioned on its own prompt and nothing else.
+    let graph = compile(CHAIN);
+    let mut backend = backend();
+
+    Executor::start(&graph, &mut backend, &request(5))
+        .expect("starts")
+        .run()
+        .expect("runs");
+    Executor::start(&graph, &mut backend, &request(3))
+        .expect("starts")
+        .run()
+        .expect("runs");
+
+    let live = backend.live();
+    assert_eq!(
+        backend.position(live).expect("exists"),
+        PROMPT.len() + 3,
+        "the second request's sequence holds its own prompt and its own tokens"
+    );
+}
+
+#[test]
+fn a_continued_request_extends_the_sequence_instead_of_replacing_it() {
+    // What a second turn of a conversation needs: the prompt names only the
+    // tokens that follow what is already there, so the prefill is one turn's
+    // rather than the whole conversation's.
+    let graph = compile(CHAIN);
+    let mut backend = backend();
+
+    let first = Executor::start(&graph, &mut backend, &request(5))
+        .expect("starts")
+        .run()
+        .expect("runs")
+        .tokens;
+
+    let second = {
+        let mut executor = Executor::start(
+            &graph,
+            &mut backend,
+            &Request::new(vec![7], 4).with_seed(11).continuing(),
+        )
+        .expect("starts");
+        executor.run().expect("runs").tokens
+    };
+
+    let live = backend.live();
+    assert_eq!(
+        backend.position(live).expect("exists"),
+        PROMPT.len() + first.len() + 1 + second.len(),
+        "prompt, first request's tokens, the continuation's own prompt, then its tokens"
+    );
+}
+
+#[test]
+fn a_continuation_of_nothing_is_an_ordinary_request() {
+    // Continuing an empty sequence is not a special case: the kept prefix is
+    // just zero tokens long.
+    let graph = compile(CHAIN);
+    let mut backend = backend();
+
+    let done = {
+        let mut executor = Executor::start(
+            &graph,
+            &mut backend,
+            &Request::new(PROMPT.to_vec(), 3).with_seed(11).continuing(),
+        )
+        .expect("starts");
+        executor.run().expect("runs")
+    };
+
+    assert_eq!(done.tokens.len(), 3);
+    let live = backend.live();
+    assert_eq!(backend.position(live).expect("exists"), PROMPT.len() + 3);
+}
+
 // ------------------------------------------------------------ the boundary
 
 #[test]

@@ -20,7 +20,7 @@ pub mod state;
 pub mod stream_key;
 
 pub use backend::{Backend, BackendError, Capabilities, LogitsFor, SeqId};
-pub use executor::{Completion, Executor, Request, RunError, StartError, Step, StopReason};
+pub use executor::{Completion, Executor, Prefix, Request, RunError, StartError, Step, StopReason};
 pub use expand::{
     Endpoint, Expansion, FlatEdge, NoSubgraphs, ScopedBinding, SubgraphResolver, WorkflowLibrary,
     expand,
