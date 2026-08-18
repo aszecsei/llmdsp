@@ -124,6 +124,10 @@ impl Node for AcceptHistory {
 /// palette rather than in a test file because the commit tests are integration
 /// tests and need a registered node type, and because a workflow that reproduces
 /// a stall is worth being able to check in.
+///
+/// `stride` exists because a chunk of one repeated token cannot put a *stop*
+/// token anywhere except the front, and a stop landing in the middle of a chunk
+/// is precisely the case section 4.6 asks the commit path to get right.
 pub static MULTI_TOKEN_SOURCE: NodeDeclaration = NodeDeclaration {
     type_name: "MultiTokenSource",
     summary: "Test-only: proposes a fixed number of tokens, possibly none.",
@@ -154,7 +158,18 @@ pub static MULTI_TOKEN_SOURCE: NodeDeclaration = NodeDeclaration {
                     max: 1.0e6,
                 },
             },
-            description: "Which token to repeat.",
+            description: "The first token of the proposal.",
+        },
+        ParamSpec {
+            name: "stride",
+            ty: ParamType::Int {
+                default: 0,
+                range: Range {
+                    min: 0.0,
+                    max: 1.0e6,
+                },
+            },
+            description: "How much each successive token increases by.",
         },
     ],
     factory: |_| Ok(Box::new(MultiTokenSource)),
@@ -188,11 +203,12 @@ impl Node for MultiTokenSource {
         outputs: &mut Outputs<'_>,
     ) -> Result<(), EvalError> {
         let count = ctx.params().int("count").max(0) as usize;
-        let token = ctx.params().int("token") as TokenId;
+        let first = ctx.params().int("token") as TokenId;
+        let stride = ctx.params().int("stride") as TokenId;
 
         let handle = pool.alloc_token_seq();
         pool.token_seq_mut(handle)
-            .extend(std::iter::repeat_n(token, count));
+            .extend((0..count as TokenId).map(|step| first + step * stride));
 
         outputs.emit(Signal::TokenSeq(handle));
         Ok(())

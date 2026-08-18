@@ -3,6 +3,7 @@
 //! that sgraph-llama implements, so the test suite can run on a FakeBackend.
 
 pub mod backend;
+pub mod executor;
 pub mod expand;
 pub mod fake;
 pub mod graph;
@@ -19,6 +20,7 @@ pub mod state;
 pub mod stream_key;
 
 pub use backend::{Backend, BackendError, Capabilities, LogitsFor, SeqId};
+pub use executor::{Completion, Executor, Request, RunError, StartError, Step, StopReason};
 pub use expand::{
     Endpoint, Expansion, FlatEdge, NoSubgraphs, ScopedBinding, SubgraphResolver, WorkflowLibrary,
     expand,

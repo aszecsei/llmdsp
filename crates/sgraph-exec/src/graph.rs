@@ -49,7 +49,7 @@ use std::fmt;
 
 use petgraph::algo::tarjan_scc;
 use petgraph::graph::{DiGraph, NodeIndex as PetIndex};
-use sgraph_format::{Arity, SignalKind, Workflow};
+use sgraph_format::{Arity, Limits, SignalKind, Workflow};
 
 use crate::backend::Capabilities;
 use crate::expand::{Endpoint, Expansion, FlatEdge, ScopedBinding, SubgraphResolver, expand};
@@ -450,6 +450,7 @@ impl fmt::Debug for CompiledNode {
 /// edge resolved to an index.
 pub struct CompiledGraph {
     nodes: Vec<CompiledNode>,
+    limits: Limits,
 }
 
 /// What a graph costs to evaluate once, in the units section 5.1 reports.
@@ -509,6 +510,16 @@ impl CompiledGraph {
     /// Nodes in topological order.
     pub fn nodes(&self) -> &[CompiledNode] {
         &self.nodes
+    }
+
+    /// The bounds the workflow declared for itself (D15).
+    ///
+    /// Carried on the graph rather than handed to the executor separately,
+    /// because these are authored *with* the workflow and hashed with it: a
+    /// graph run under someone else's limits would be a different artifact than
+    /// the one whose hash was pinned.
+    pub fn limits(&self) -> &Limits {
+        &self.limits
     }
 
     /// What one evaluation of this graph costs.
@@ -582,6 +593,7 @@ pub struct Loaded {
     nodes: Vec<LoadedNode>,
     wiring: Wiring,
     params: Vec<Vec<ParamPlan>>,
+    limits: Limits,
     /// `None` only when a cycle prevented one, which is itself an error.
     order: Option<Vec<usize>>,
     errors: Vec<LoadError>,
@@ -610,7 +622,13 @@ impl Loaded {
         let order = self
             .order
             .expect("an unschedulable graph records a cycle error");
-        Ok(assemble(self.nodes, self.wiring, self.params, &order))
+        Ok(assemble(
+            self.nodes,
+            self.wiring,
+            self.params,
+            &order,
+            self.limits,
+        ))
     }
 }
 
@@ -715,6 +733,7 @@ fn load_inner(
         nodes,
         wiring,
         params,
+        limits: workflow.limits.clone(),
         order,
         errors,
     })
@@ -1298,6 +1317,7 @@ fn assemble(
     wiring: Wiring,
     params: Vec<Vec<ParamPlan>>,
     order: &[usize],
+    limits: Limits,
 ) -> CompiledGraph {
     let mut rank = vec![0usize; built.len()];
     for (position, &original) in order.iter().enumerate() {
@@ -1378,7 +1398,7 @@ fn assemble(
         "every source must be produced earlier in evaluation order"
     );
 
-    CompiledGraph { nodes }
+    CompiledGraph { nodes, limits }
 }
 
 /// Records, against each node, the outputs whose last reader it is.

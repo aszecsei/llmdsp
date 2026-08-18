@@ -1,9 +1,13 @@
 //! One evaluation of a compiled graph, driven the way the executor will drive
 //! it (step 7).
 //!
-//! Not the executor: there is no commit path, no stall guard, no decode loop.
-//! It is the smallest thing that can run a graph, so palette tests can assert
-//! on what a node actually computed rather than only on what it declared.
+//! Deliberately not the executor, and not a wrapper around it. The real loop
+//! releases every buffer as soon as its last reader has run, which is the whole
+//! point of the liveness analysis -- and which would make `set_at` read a
+//! recycled buffer. So this one keeps everything alive for the length of an
+//! evaluation, so a palette test can assert on what a node actually computed
+//! rather than only on what it declared. The commit path, the stall guard, and
+//! the decode loop are `tests/executor.rs`.
 
 #![allow(dead_code)]
 
@@ -74,11 +78,13 @@ impl Run {
             if !sort.is_none() {
                 let source = node.inputs()[0];
                 let handle = self.outputs[source.node][source.port].expect_dist();
-                let keep = match sort {
-                    SortRequirement::Top(k) => Some(k),
-                    _ => None,
-                };
-                self.pool.dist_mut(handle).sort_descending(keep);
+                let set = self.pool.dist_mut(handle);
+                match sort {
+                    SortRequirement::Full => set.sort_descending(None),
+                    SortRequirement::Top(keep) => set.sort_descending(Some(keep)),
+                    SortRequirement::Bottom(keep) => set.sort_ascending(Some(keep)),
+                    SortRequirement::None => unreachable!("guarded above"),
+                }
             }
 
             self.params.refresh(&self.graph, index, &self.outputs)?;
