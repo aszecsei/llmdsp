@@ -14,6 +14,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::expr::Expr;
+use crate::uid::{Identity, Uid};
 
 // ------------------------------------------------------------------ signals
 
@@ -253,18 +254,58 @@ pub enum NodeBody {
     /// An embedded child workflow. The reference pins the child's content hash
     /// (section 4.6); a mismatch at load is an error, which is what stops
     /// nested hashes drifting silently.
-    Subgraph { subgraph: ContentHash },
+    Subgraph {
+        subgraph: ContentHash,
+
+        /// Disambiguates this instance's enclosed RNG streams from another
+        /// instance of the same child.
+        ///
+        /// Absent is the identity element: an unsalted reference is
+        /// *transparent* to stream derivation, so extracting a region into a
+        /// subgraph leaves the enclosed streams exactly where they were, which
+        /// is what section 8's refactor-safety criterion needs. A second
+        /// instance mints one, because the child is content-addressed and its
+        /// nodes' uids are therefore shared. Two references to one child that
+        /// both omit a salt are a load error, not a silent correlation.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stream_salt: Option<Uid>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct NodeInstance {
     pub id: NodeId,
 
+    /// Stable identity, minted once when the node is created and preserved
+    /// through every later edit (section 4.6). Optional: when absent the node's
+    /// `id` stands in, which keeps a hand-written workflow free of ceremony.
+    /// The Canvas always writes one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uid: Option<Uid>,
+
     #[serde(flatten)]
     pub body: NodeBody,
 
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub params: BTreeMap<String, Binding>,
+}
+
+impl NodeInstance {
+    /// What this node's RNG stream keys on. See [`Identity`].
+    pub fn identity(&self) -> Identity<'_> {
+        match &self.uid {
+            Some(uid) => Identity::Minted(uid),
+            None => Identity::Named(&self.id),
+        }
+    }
+
+    /// This node's stream salt, if it is a subgraph reference that declares one.
+    pub fn stream_salt(&self) -> Option<&Uid> {
+        match &self.body {
+            NodeBody::Subgraph { stream_salt, .. } => stream_salt.as_ref(),
+            NodeBody::Type { .. } => None,
+        }
+    }
 }
 
 // -------------------------------------------------------------------- edges
@@ -400,7 +441,7 @@ impl Workflow {
         self.nodes
             .iter()
             .filter_map(|n| match &n.body {
-                NodeBody::Subgraph { subgraph } => Some(subgraph),
+                NodeBody::Subgraph { subgraph, .. } => Some(subgraph),
                 NodeBody::Type { .. } => None,
             })
             .collect()

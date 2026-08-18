@@ -9,12 +9,14 @@ pub mod args;
 pub mod error;
 pub mod expr;
 pub mod hash;
+pub mod uid;
 pub mod workflow;
 
 pub use args::{ArgError, ResolvedArgs, resolve};
 pub use error::{ExprError, ExprResult, Span};
 pub use expr::{BinOp, Expr};
 pub use hash::{ContentHash, HashError, canonical_bytes};
+pub use uid::{Identity, Uid, UidError};
 pub use workflow::{
     ArgType, ArgValue, ArgumentDecl, Arity, Binding, CURRENT_SCHEMA_VERSION, Constraints,
     DerivedExpr, Edge, Limits, Metadata, NodeBody, NodeId, NodeInstance, PortDecl, PortRef, Range,
