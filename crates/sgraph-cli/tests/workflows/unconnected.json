@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "outputs": [ { "name": "out", "type": "token_seq" } ],
+  "nodes": [
+    { "id": "src",  "type": "Logits" },
+    { "id": "norm", "type": "Softmax" },
+    { "id": "gate", "type": "Top-K", "params": { "k": { "value": 40 } } },
+    { "id": "pick", "type": "Sample" },
+    { "id": "out",  "type": "Output", "params": { "port": { "value": "out" } } }
+  ],
+  "edges": [
+    { "from": { "node": "src",  "port": "out" }, "to": { "node": "norm", "port": "in" } },
+    { "from": { "node": "norm", "port": "out" }, "to": { "node": "pick", "port": "in" } },
+    { "from": { "node": "pick", "port": "out" }, "to": { "node": "out",  "port": "in" } }
+  ]
+}

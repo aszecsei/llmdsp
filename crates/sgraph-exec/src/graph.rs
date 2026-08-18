@@ -477,7 +477,15 @@ impl CostEstimate {
         self.decodes
     }
 
-    pub fn nodes(&self) -> u32 {
+    /// Everything the executor does in one evaluation, across all four
+    /// classes.
+    ///
+    /// Not a node count: a sort the schedule inserted is an operation with no
+    /// node behind it, and a node whose sort was elided is a node with one
+    /// fewer operation. Those are the two cases the whole sort schedule exists
+    /// to create, so the number that counts operations must not be read as
+    /// counting nodes.
+    pub fn operations(&self) -> u32 {
         self.free + self.copies + self.sorts + self.decodes
     }
 

@@ -230,7 +230,7 @@ fn cost_counts_a_forward_pass_per_decode_node_and_nothing_else() {
 
     assert_eq!(cost.forward_passes(), 1, "one TestLogits");
     assert_eq!(cost.decodes, 1);
-    assert_eq!(cost.nodes(), 4);
+    assert_eq!(cost.operations(), 4);
     assert_eq!(cost.worst(), Some(CostClass::Decode));
 }
 

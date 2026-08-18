@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "metadata": { "name": "Nucleus", "description": "The flat case, with its tail extracted into a subgraph." },
+  "arguments": [
+    { "name": "temperature", "type": "float", "default": 0.8, "range": { "min": 0.001, "max": 8.0 } },
+    { "name": "top_p", "type": "float", "default": 0.95, "range": { "min": 0.0, "max": 1.0 } }
+  ],
+  "outputs": [ { "name": "out", "type": "token_seq" } ],
+  "nodes": [
+    { "id": "src",  "type": "Logits" },
+    { "id": "temp", "type": "Temperature", "params": { "value": { "$arg": "temperature" } } },
+    { "id": "norm", "type": "Softmax" },
+    { "id": "tail", "subgraph": "sha256:2a0ee005648ab26db5313ff0996af204ca9de18cd5f288aeb4774212d3b64064",
+      "params": { "p": { "$arg": "top_p" } } },
+    { "id": "out",  "type": "Output", "params": { "port": { "value": "out" } } }
+  ],
+  "edges": [
+    { "from": { "node": "src",  "port": "out" }, "to": { "node": "temp", "port": "in" } },
+    { "from": { "node": "temp", "port": "out" }, "to": { "node": "norm", "port": "in" } },
+    { "from": { "node": "norm", "port": "out" }, "to": { "node": "tail", "port": "in" } },
+    { "from": { "node": "tail", "port": "out" }, "to": { "node": "out",  "port": "in" } }
+  ]
+}

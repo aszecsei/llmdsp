@@ -368,6 +368,12 @@ impl<'a> Executor<'a> {
         &self.emitted
     }
 
+    /// Graph evaluations performed so far. What [`Completion::evaluations`]
+    /// reports at the end, available to a caller stepping the loop itself.
+    pub fn evaluations(&self) -> usize {
+        self.evaluations
+    }
+
     /// Pool counters feeding section 5.1's cost meter. Read after a run to see
     /// what the graph actually cost, as against what [`CompiledGraph::cost`]
     /// predicted before it ran.

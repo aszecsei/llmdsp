@@ -798,6 +798,7 @@ version = "0.0.0"
 dependencies = [
  "anyhow",
  "clap",
+ "serde_json",
  "sgraph-exec",
  "sgraph-format",
  "sgraph-llama",

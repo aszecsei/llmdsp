@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "metadata": { "name": "Nucleus draw", "description": "Gate, renormalize, and draw: a reusable tail." },
+  "arguments": [
+    { "name": "p", "type": "float", "default": 0.95, "range": { "min": 0.0, "max": 1.0 } }
+  ],
+  "inputs":  [ { "name": "in",  "type": "dist" } ],
+  "outputs": [ { "name": "out", "type": "token_seq" } ],
+  "nodes": [
+    { "id": "entry", "type": "Input",  "params": { "port": { "value": "in" } } },
+    { "id": "gate",  "type": "Top-P",  "params": { "p": { "$arg": "p" } } },
+    { "id": "renorm","type": "Softmax" },
+    { "id": "pick",  "type": "Sample" },
+    { "id": "exit",  "type": "Output", "params": { "port": { "value": "out" } } }
+  ],
+  "edges": [
+    { "from": { "node": "entry",  "port": "out" }, "to": { "node": "gate",   "port": "in" } },
+    { "from": { "node": "gate",   "port": "out" }, "to": { "node": "renorm", "port": "in" } },
+    { "from": { "node": "renorm", "port": "out" }, "to": { "node": "pick",   "port": "in" } },
+    { "from": { "node": "pick",   "port": "out" }, "to": { "node": "exit",   "port": "in" } }
+  ]
+}

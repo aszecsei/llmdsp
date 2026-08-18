@@ -1,0 +1,9 @@
+{
+  "schema_version": 99,
+  "outputs": [ { "name": "out", "type": "token_seq" } ],
+  "nodes": [
+    { "id": "src", "type": "Logits" },
+    { "id": "out", "type": "Output", "params": { "port": { "value": "out" } } }
+  ],
+  "edges": []
+}

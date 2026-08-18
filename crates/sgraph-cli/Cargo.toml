@@ -14,4 +14,8 @@ sgraph-format.workspace = true
 sgraph-exec.workspace = true
 sgraph-llama.workspace = true
 clap.workspace = true
+serde_json.workspace = true
 anyhow.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

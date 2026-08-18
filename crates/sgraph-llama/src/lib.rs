@@ -18,6 +18,7 @@ pub mod ffi {
     include!(concat!(env!("OUT_DIR"), "/bindings.rs"));
 }
 
+use std::sync::atomic::{AtomicI32, Ordering};
 use std::{ffi::CString, path::Path, ptr::NonNull, sync::Once};
 
 pub use backend::LlamaBackend;
@@ -27,6 +28,72 @@ pub use error::{LlamaError, Result};
 fn ensure_backend() {
     static INIT: Once = Once::new();
     INIT.call_once(|| unsafe { ffi::llama_backend_init() });
+}
+
+// ----------------------------------------------------------------- logging
+
+/// How much llama.cpp says about itself.
+///
+/// It logs several hundred lines of tensor inventory and backend probing to
+/// stderr on every load. That is what you want when a build is misbehaving and
+/// noise the rest of the time, and a caller that streams a generation to stdout
+/// cannot be the one to filter it after the fact.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum LogLevel {
+    Silent,
+    /// Warnings and errors, which is the useful default: a model that loads
+    /// with a warning is worth knowing about.
+    Warnings,
+    Everything,
+}
+
+/// The threshold the callback below compares against. A static rather than the
+/// callback's `user_data` because the callback outlives any Rust value we could
+/// hand it -- llama.cpp keeps the pointer for the life of the process.
+static LOG_THRESHOLD: AtomicI32 = AtomicI32::new(ffi::GGML_LOG_LEVEL_WARN);
+
+/// Routes llama.cpp's diagnostics through a threshold.
+///
+/// Process-wide, because llama.cpp's logging is. Call it before loading a
+/// model; the load is where most of the output comes from.
+pub fn set_log_level(level: LogLevel) {
+    LOG_THRESHOLD.store(
+        match level {
+            // Nothing is logged at a level above ERROR, so this admits none of
+            // it without needing a sentinel.
+            LogLevel::Silent => ffi::GGML_LOG_LEVEL_ERROR + 1,
+            LogLevel::Warnings => ffi::GGML_LOG_LEVEL_WARN,
+            LogLevel::Everything => ffi::GGML_LOG_LEVEL_DEBUG,
+        },
+        Ordering::Relaxed,
+    );
+    unsafe { ffi::llama_log_set(Some(forward), std::ptr::null_mut()) };
+    // After the callback is installed, not before: backend registration is the
+    // first thing that logs, and it happens during init.
+    ensure_backend();
+}
+
+/// # Safety
+///
+/// Called by llama.cpp with a NUL-terminated string. Nothing here can unwind
+/// across the C boundary: the only operations are an atomic load, a
+/// `CStr::to_string_lossy`, and a write to stderr.
+unsafe extern "C" fn forward(
+    level: ffi::ggml_log_level,
+    text: *const std::os::raw::c_char,
+    _user_data: *mut std::ffi::c_void,
+) {
+    // CONT continues the previous line and carries no level of its own, so it
+    // inherits the decision already made about that line -- which, since a
+    // suppressed line printed nothing, means dropping it.
+    if level == ffi::GGML_LOG_LEVEL_CONT
+        || level < LOG_THRESHOLD.load(Ordering::Relaxed)
+        || text.is_null()
+    {
+        return;
+    }
+    let message = unsafe { std::ffi::CStr::from_ptr(text) };
+    eprint!("{}", message.to_string_lossy());
 }
 
 pub struct Model {
@@ -122,7 +189,14 @@ impl<'m> Vocab<'m> {
         Ok(out)
     }
 
-    pub fn token_to_piece(&self, token: ffi::llama_token) -> String {
+    /// A token's raw bytes.
+    ///
+    /// Bytes rather than a `String` because a single token need not be a whole
+    /// character: any vocabulary with byte fallback can split a multi-byte
+    /// character across two of them, and decoding each in isolation turns the
+    /// pieces into replacement characters. [`Detokenizer`] is what puts them
+    /// back together.
+    pub fn token_to_bytes(&self, token: ffi::llama_token) -> Vec<u8> {
         let mut buf = vec![0u8; 64];
         let mut n = unsafe {
             ffi::llama_token_to_piece(
@@ -149,7 +223,81 @@ impl<'m> Vocab<'m> {
             };
         }
         buf.truncate(n.max(0) as usize);
-        String::from_utf8_lossy(&buf).into_owned()
+        buf
+    }
+
+    /// A token rendered on its own, with anything undecodable replaced.
+    ///
+    /// Correct only for a token that is a whole number of characters, which is
+    /// why it is a diagnostic convenience rather than the way to render a
+    /// generation. Use [`Detokenizer`] for that.
+    pub fn token_to_piece(&self, token: ffi::llama_token) -> String {
+        String::from_utf8_lossy(&self.token_to_bytes(token)).into_owned()
+    }
+}
+
+/// Turns a stream of tokens into a stream of text.
+///
+/// A token is a run of bytes, not a run of characters. Rendering each one
+/// separately is wrong for any vocabulary with byte fallback -- a two-token
+/// emoji becomes two replacement characters -- so this holds back the bytes of
+/// a character that has not arrived in full and emits them once it has.
+pub struct Detokenizer<'m> {
+    vocab: Vocab<'m>,
+    /// Bytes of a character whose remaining bytes are in a token not yet seen.
+    pending: Vec<u8>,
+}
+
+impl<'m> Detokenizer<'m> {
+    pub fn new(vocab: Vocab<'m>) -> Self {
+        Self {
+            vocab,
+            pending: Vec::new(),
+        }
+    }
+
+    /// Appends a token and returns whatever text is now complete, which may be
+    /// empty when the token was the first half of a character.
+    pub fn push(&mut self, token: ffi::llama_token) -> String {
+        self.pending
+            .extend_from_slice(&self.vocab.token_to_bytes(token));
+
+        let mut text = String::new();
+        loop {
+            let error = match std::str::from_utf8(&self.pending) {
+                Ok(all) => {
+                    text.push_str(all);
+                    self.pending.clear();
+                    return text;
+                }
+                Err(error) => error,
+            };
+
+            let valid = error.valid_up_to();
+            text.push_str(
+                std::str::from_utf8(&self.pending[..valid]).expect("valid_up_to says it is"),
+            );
+
+            // `error_len` is how `from_utf8` distinguishes a character that is
+            // merely unfinished -- the next token completes it -- from one that
+            // is genuinely malformed.
+            let Some(malformed) = error.error_len() else {
+                self.pending.drain(..valid);
+                return text;
+            };
+            text.push(char::REPLACEMENT_CHARACTER);
+            self.pending.drain(..valid + malformed);
+        }
+    }
+
+    /// Whatever is still held back, rendered lossily.
+    ///
+    /// Non-empty only when a generation stopped part-way through a character,
+    /// which a stop token landing mid-character can do.
+    pub fn flush(&mut self) -> String {
+        let text = String::from_utf8_lossy(&self.pending).into_owned();
+        self.pending.clear();
+        text
     }
 }
 

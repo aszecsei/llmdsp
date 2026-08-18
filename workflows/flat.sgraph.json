@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "metadata": {
+    "name": "Flat",
+    "description": "The ordinary parameter set as a graph: temperature, then nucleus, then draw."
+  },
+  "arguments": [
+    { "name": "temperature", "type": "float", "default": 0.8, "range": { "min": 0.001, "max": 8.0 } },
+    { "name": "top_p", "type": "float", "default": 0.95, "range": { "min": 0.0, "max": 1.0 } }
+  ],
+  "outputs": [ { "name": "out", "type": "token_seq" } ],
+  "nodes": [
+    { "id": "src",   "type": "Logits" },
+    { "id": "temp",  "type": "Temperature", "params": { "value": { "$arg": "temperature" } } },
+    { "id": "norm",  "type": "Softmax" },
+    { "id": "gate",  "type": "Top-P", "params": { "p": { "$arg": "top_p" } } },
+    { "id": "renorm","type": "Softmax" },
+    { "id": "pick",  "type": "Sample" },
+    { "id": "out",   "type": "Output", "params": { "port": { "value": "out" } } }
+  ],
+  "edges": [
+    { "from": { "node": "src",    "port": "out" }, "to": { "node": "temp",   "port": "in" } },
+    { "from": { "node": "temp",   "port": "out" }, "to": { "node": "norm",   "port": "in" } },
+    { "from": { "node": "norm",   "port": "out" }, "to": { "node": "gate",   "port": "in" } },
+    { "from": { "node": "gate",   "port": "out" }, "to": { "node": "renorm", "port": "in" } },
+    { "from": { "node": "renorm", "port": "out" }, "to": { "node": "pick",   "port": "in" } },
+    { "from": { "node": "pick",   "port": "out" }, "to": { "node": "out",    "port": "in" } }
+  ]
+}

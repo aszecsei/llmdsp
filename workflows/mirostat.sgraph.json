@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "metadata": {
+    "name": "Mirostat",
+    "description": "Surprisal held at a target by a controller steering Top-K, built from primitives."
+  },
+  "arguments": [
+    { "name": "tau", "type": "float", "default": 3.0, "range": { "min": 0.1, "max": 10.0 },
+      "description": "Target surprisal, in bits." },
+    { "name": "eta", "type": "float", "default": 0.5, "range": { "min": 0.0, "max": 2.0 },
+      "description": "How fast the controller corrects." }
+  ],
+  "outputs": [ { "name": "out", "type": "token_seq" } ],
+  "nodes": [
+    { "id": "src",    "type": "Logits" },
+    { "id": "norm",   "type": "Softmax" },
+    { "id": "gate",   "type": "Top-K" },
+    { "id": "renorm", "type": "Softmax" },
+    { "id": "pick",   "type": "Sample" },
+    { "id": "probe",  "type": "Surprisal" },
+    { "id": "ctrl",   "type": "PI Controller",
+      "params": { "target": { "$arg": "tau" }, "ki": { "$arg": "eta" },
+                  "bias": { "value": 40.0 }, "integral_limit": { "value": 36.0 } } },
+    { "id": "out",    "type": "Output", "params": { "port": { "value": "out" } } }
+  ],
+  "edges": [
+    { "from": { "node": "src",    "port": "out" }, "to": { "node": "norm",   "port": "in" } },
+    { "from": { "node": "norm",   "port": "out" }, "to": { "node": "gate",   "port": "in" } },
+    { "from": { "node": "gate",   "port": "out" }, "to": { "node": "renorm", "port": "in" } },
+    { "from": { "node": "renorm", "port": "out" }, "to": { "node": "pick",   "port": "in" } },
+    { "from": { "node": "renorm", "port": "out" }, "to": { "node": "probe",  "port": "in" } },
+    { "from": { "node": "pick",   "port": "out" }, "to": { "node": "probe",  "port": "token" } },
+    { "from": { "node": "probe",  "port": "out" }, "to": { "node": "ctrl",   "port": "in" } },
+    { "from": { "node": "ctrl",   "port": "out" }, "to": { "node": "gate",   "port": "k" } },
+    { "from": { "node": "pick",   "port": "out" }, "to": { "node": "out",    "port": "in" } }
+  ]
+}
