@@ -63,12 +63,16 @@ impl InstancePath {
 
     /// The subgraph instance this node lives in, or `None` for a root node.
     pub fn parent(&self) -> Option<Self> {
-        self.0.rsplit_once(SEPARATOR).map(|(parent, _)| Self(parent.to_string()))
+        self.0
+            .rsplit_once(SEPARATOR)
+            .map(|(parent, _)| Self(parent.to_string()))
     }
 
     /// The node's own id, without its enclosing subgraph instances.
     pub fn leaf(&self) -> &str {
-        self.0.rsplit_once(SEPARATOR).map_or(self.0.as_str(), |(_, leaf)| leaf)
+        self.0
+            .rsplit_once(SEPARATOR)
+            .map_or(self.0.as_str(), |(_, leaf)| leaf)
     }
 
     /// Subgraph nesting depth. A root node is at depth 1.

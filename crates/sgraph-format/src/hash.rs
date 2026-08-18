@@ -82,10 +82,15 @@ impl FromStr for ContentHash {
 
     fn from_str(text: &str) -> Result<Self, Self::Err> {
         let Some(hex) = text.strip_prefix(HASH_PREFIX) else {
-            return Err(HashError::MissingPrefix { got: text.to_string() });
+            return Err(HashError::MissingPrefix {
+                got: text.to_string(),
+            });
         };
         if hex.len() != HEX_LEN {
-            return Err(HashError::BadLength { got: hex.len(), text: text.to_string() });
+            return Err(HashError::BadLength {
+                got: hex.len(),
+                text: text.to_string(),
+            });
         }
         if let Some(ch) = hex.chars().find(|c| !c.is_ascii_hexdigit()) {
             return Err(HashError::NotHex { ch });

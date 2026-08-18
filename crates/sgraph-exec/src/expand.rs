@@ -112,7 +112,10 @@ pub struct Endpoint {
 
 impl Endpoint {
     fn new(node: usize, port: impl Into<String>) -> Self {
-        Self { node, port: port.into() }
+        Self {
+            node,
+            port: port.into(),
+        }
     }
 }
 
@@ -154,7 +157,9 @@ enum Slot {
     /// A child's `Input`, `Output`, or edge-driven argument. Carries how it
     /// reads in a diagnostic, since the collapsed node will not exist after
     /// splicing.
-    Boundary { label: String },
+    Boundary {
+        label: String,
+    },
     /// A node that could not be built. Keeps indices stable without pretending
     /// the node exists.
     Absent,
@@ -210,7 +215,10 @@ pub fn expand<R: SubgraphResolver>(
         .arguments
         .iter()
         .map(|argument| {
-            (argument.name.clone(), Bound::Value(ScopedBinding::Argument(argument.name.clone())))
+            (
+                argument.name.clone(),
+                Bound::Value(ScopedBinding::Argument(argument.name.clone())),
+            )
         })
         .collect();
 
@@ -254,17 +262,25 @@ impl<R: SubgraphResolver> Expander<'_, R> {
 
         for instance in &workflow.nodes {
             if !seen.insert(instance.id.as_str()) {
-                return Err(LoadError::DuplicateNodeId { id: qualify(path, &instance.id) });
+                return Err(LoadError::DuplicateNodeId {
+                    id: qualify(path, &instance.id),
+                });
             }
 
             let node_path = match path {
                 Some(parent) => parent.child(&instance.id),
                 None => InstancePath::root(&instance.id),
             }
-            .map_err(|source| LoadError::NodeId { id: qualify(path, &instance.id), source })?;
+            .map_err(|source| LoadError::NodeId {
+                id: qualify(path, &instance.id),
+                source,
+            })?;
 
             let entry = match &instance.body {
-                NodeBody::Subgraph { subgraph, stream_salt } => Local::Collapsed(self.subgraph(
+                NodeBody::Subgraph {
+                    subgraph,
+                    stream_salt,
+                } => Local::Collapsed(self.subgraph(
                     workflow,
                     instance,
                     subgraph,
@@ -310,7 +326,10 @@ impl<R: SubgraphResolver> Expander<'_, R> {
         let declaration = self
             .registry
             .get(node_type)
-            .map_err(|source| LoadError::Build { id: id.clone(), source })?;
+            .map_err(|source| LoadError::Build {
+                id: id.clone(),
+                source,
+            })?;
 
         // Inside a child an Input or Output *is* the port. At the root there are
         // no inputs, and the single Output is what the executor commits.
@@ -342,7 +361,9 @@ impl<R: SubgraphResolver> Expander<'_, R> {
                 self.binding_error(
                     &id,
                     name,
-                    BindingError::UnknownParam { available: declaration.param_names() },
+                    BindingError::UnknownParam {
+                        available: declaration.param_names(),
+                    },
                 );
                 continue;
             };
@@ -404,7 +425,9 @@ impl<R: SubgraphResolver> Expander<'_, R> {
                     self.binding_error(
                         &id,
                         spec.name,
-                        BindingError::ReferenceUnbound { space: space.describe() },
+                        BindingError::ReferenceUnbound {
+                            space: space.describe(),
+                        },
                     );
                     buildable = false;
                 }
@@ -419,7 +442,10 @@ impl<R: SubgraphResolver> Expander<'_, R> {
         let node = self
             .registry
             .instantiate(&config)
-            .map_err(|source| LoadError::Build { id: id.clone(), source })?;
+            .map_err(|source| LoadError::Build {
+                id: id.clone(),
+                source,
+            })?;
 
         self.slots.push(Slot::Real(
             Box::new(LoadedNode::new(
@@ -469,13 +495,18 @@ impl<R: SubgraphResolver> Expander<'_, R> {
         }
 
         let Some(child) = self.resolver.resolve(hash) else {
-            return Err(LoadError::SubgraphNotFound { id, hash: hash.to_string() });
+            return Err(LoadError::SubgraphNotFound {
+                id,
+                hash: hash.to_string(),
+            });
         };
 
         // Section 9's nested-hash-drift mitigation: a child edited out from
         // under its parent is a load error, not a different sampler.
-        let actual = ContentHash::of(child)
-            .map_err(|_| LoadError::SubgraphNotFound { id: id.clone(), hash: hash.to_string() })?;
+        let actual = ContentHash::of(child).map_err(|_| LoadError::SubgraphNotFound {
+            id: id.clone(),
+            hash: hash.to_string(),
+        })?;
         if actual != *hash {
             return Err(LoadError::SubgraphHashMismatch {
                 id,
@@ -512,7 +543,14 @@ impl<R: SubgraphResolver> Expander<'_, R> {
         child_salts.extend(salt.cloned());
 
         chain.push(hash.clone());
-        let result = self.level(child, Some(node_path), &child_salts, &child_scope, chain, false);
+        let result = self.level(
+            child,
+            Some(node_path),
+            &child_salts,
+            &child_scope,
+            chain,
+            false,
+        );
         chain.pop();
 
         let mut interface = result?;
@@ -554,7 +592,9 @@ impl<R: SubgraphResolver> Expander<'_, R> {
                     self.binding_error(
                         id,
                         &argument.name,
-                        BindingError::ChildArgumentUnbound { argument: argument.name.clone() },
+                        BindingError::ChildArgumentUnbound {
+                            argument: argument.name.clone(),
+                        },
                     );
                     fallback
                 }
@@ -570,7 +610,9 @@ impl<R: SubgraphResolver> Expander<'_, R> {
         bound: &Bound,
         child_argument: &ArgumentDecl,
     ) -> Result<(), BindingError> {
-        let Some(child_range) = child_argument.range else { return Ok(()) };
+        let Some(child_range) = child_argument.range else {
+            return Ok(());
+        };
 
         match bound {
             Bound::Value(ScopedBinding::Literal(value)) => {
@@ -593,7 +635,9 @@ impl<R: SubgraphResolver> Expander<'_, R> {
                 // Where either side declares no range there is nothing to prove
                 // statically, and the per-request check still catches a bad
                 // value.
-                let Some(Some(outer)) = self.root_ranges.get(name) else { return Ok(()) };
+                let Some(Some(outer)) = self.root_ranges.get(name) else {
+                    return Ok(());
+                };
                 if outer.is_contained_by(&child_range) {
                     Ok(())
                 } else {
@@ -667,9 +711,10 @@ impl<R: SubgraphResolver> Expander<'_, R> {
 
             let from = match local.get(edge.from.node.as_str()) {
                 Some(Local::Slot(index)) => Some(Endpoint::new(*index, edge.from.port.clone())),
-                Some(Local::Collapsed(interface)) => {
-                    interface.outputs.get(&edge.from.port).map(|slot| Endpoint::new(*slot, "out"))
-                }
+                Some(Local::Collapsed(interface)) => interface
+                    .outputs
+                    .get(&edge.from.port)
+                    .map(|slot| Endpoint::new(*slot, "out")),
                 None => None,
             };
             let to = match local.get(edge.to.node.as_str()) {
@@ -683,9 +728,12 @@ impl<R: SubgraphResolver> Expander<'_, R> {
             };
 
             match (from, to) {
-                (Some(from), Some(to)) => {
-                    self.edges.push(FlatEdge { from, to, from_label, to_label })
-                }
+                (Some(from), Some(to)) => self.edges.push(FlatEdge {
+                    from,
+                    to,
+                    from_label,
+                    to_label,
+                }),
                 (from, to) => {
                     // A missing end is either a node this level does not declare
                     // or a port the collapsed node does not expose. Reported
@@ -703,9 +751,13 @@ impl<R: SubgraphResolver> Expander<'_, R> {
 
     fn unknown_end(&mut self, local: &HashMap<&str, Local>, node: &str, endpoint: &str) {
         if local.contains_key(node) {
-            self.errors.push(LoadError::UnknownSubgraphPort { endpoint: endpoint.to_string() });
+            self.errors.push(LoadError::UnknownSubgraphPort {
+                endpoint: endpoint.to_string(),
+            });
         } else {
-            self.errors.push(LoadError::UnknownEdgeNode { id: node.to_string() });
+            self.errors.push(LoadError::UnknownEdgeNode {
+                id: node.to_string(),
+            });
         }
     }
 
@@ -720,10 +772,14 @@ impl<R: SubgraphResolver> Expander<'_, R> {
         let spec = declaration.params.iter().find(|spec| {
             matches!(
                 spec.ty,
-                ParamType::Reference { space: NameSpace::Input | NameSpace::Output }
+                ParamType::Reference {
+                    space: NameSpace::Input | NameSpace::Output
+                }
             )
         })?;
-        let ParamType::Reference { space } = spec.ty else { unreachable!("matched above") };
+        let ParamType::Reference { space } = spec.ty else {
+            unreachable!("matched above")
+        };
 
         match instance.params.get(spec.name) {
             Some(Binding::Literal { value }) => match value.as_text() {
@@ -762,7 +818,9 @@ impl<R: SubgraphResolver> Expander<'_, R> {
                 self.binding_error(
                     id,
                     spec.name,
-                    BindingError::ReferenceUnbound { space: space.describe() },
+                    BindingError::ReferenceUnbound {
+                        space: space.describe(),
+                    },
                 );
                 None
             }
@@ -815,7 +873,10 @@ impl<R: SubgraphResolver> Expander<'_, R> {
                 let unconnected = endpoint.node;
                 endpoint = feeds.get(&endpoint.node).cloned().ok_or(unconnected)?;
                 guard += 1;
-                assert!(guard <= self.slots.len(), "boundary links are acyclic by construction");
+                assert!(
+                    guard <= self.slots.len(),
+                    "boundary links are acyclic by construction"
+                );
             }
             Ok(endpoint)
         };
@@ -844,8 +905,9 @@ impl<R: SubgraphResolver> Expander<'_, R> {
             }
         }
         for slot in unconnected {
-            self.errors
-                .push(LoadError::PortNotConnected { target: self.label_of(slot) });
+            self.errors.push(LoadError::PortNotConnected {
+                target: self.label_of(slot),
+            });
         }
 
         // Compact: only real nodes survive, and every index moves.
@@ -863,9 +925,7 @@ impl<R: SubgraphResolver> Expander<'_, R> {
         let remap = |endpoint: &Endpoint| Endpoint::new(rank[endpoint.node], endpoint.port.clone());
         let edges = edges
             .into_iter()
-            .filter(|edge| {
-                rank[edge.from.node] != usize::MAX && rank[edge.to.node] != usize::MAX
-            })
+            .filter(|edge| rank[edge.from.node] != usize::MAX && rank[edge.to.node] != usize::MAX)
             .map(|edge| FlatEdge {
                 from: remap(&edge.from),
                 to: remap(&edge.to),
@@ -879,7 +939,12 @@ impl<R: SubgraphResolver> Expander<'_, R> {
             .map(remap)
             .collect();
 
-        Expansion { nodes, edges, bindings, dropped }
+        Expansion {
+            nodes,
+            edges,
+            bindings,
+            dropped,
+        }
     }
 }
 
@@ -920,7 +985,11 @@ fn check_declares(workflow: &Workflow, space: NameSpace, name: &str) -> Result<(
         Err(BindingError::UnknownName {
             space: space.describe(),
             name: name.to_string(),
-            declared: if declared.is_empty() { "(none)".to_string() } else { declared.join(", ") },
+            declared: if declared.is_empty() {
+                "(none)".to_string()
+            } else {
+                declared.join(", ")
+            },
         })
     }
 }

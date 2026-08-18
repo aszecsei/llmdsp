@@ -15,7 +15,9 @@ fn main() -> Result<()> {
         eprintln!("usage: spike <model.gguf> [prompt]");
         std::process::exit(2);
     };
-    let prompt = args.next().unwrap_or_else(|| "The capital of France is".to_string());
+    let prompt = args
+        .next()
+        .unwrap_or_else(|| "The capital of France is".to_string());
 
     let n_gpu_layers = std::env::var("SGRAPH_GPU_LAYERS")
         .ok()
@@ -41,7 +43,12 @@ fn main() -> Result<()> {
 
     println!("\ntop 5:");
     for (id, logit) in ranked.iter().take(5) {
-        println!("  {:>8}  {:>9.4}  {:?}", id, logit, vocab.token_to_piece(*id as i32));
+        println!(
+            "  {:>8}  {:>9.4}  {:?}",
+            id,
+            logit,
+            vocab.token_to_piece(*id as i32)
+        );
     }
     Ok(())
 }

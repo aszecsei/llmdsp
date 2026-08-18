@@ -18,9 +18,9 @@
 
 use rand::RngCore;
 use sgraph_exec::{
-    Contract, CostClass, EvalCtx, EvalError, Node, NodeConfig, NodeCtx, NodeDeclaration,
-    NameSpace, NodeRegistry, NodeRole, NodeState, Outputs, ParamSpec, ParamType, PortSpec, Ports,
-    Signal, SignalPool, SortRequirement, TokenId,
+    Contract, CostClass, EvalCtx, EvalError, NameSpace, Node, NodeConfig, NodeCtx, NodeDeclaration,
+    NodeRegistry, NodeRole, NodeState, Outputs, ParamSpec, ParamType, PortSpec, Ports, Signal,
+    SignalPool, SortRequirement, TokenId,
 };
 use sgraph_format::{Range, SignalKind};
 
@@ -62,8 +62,9 @@ impl CounterState {
     /// A count alone cannot distinguish a fold that visited tokens out of order
     /// from one that did not, and section 4.3 promises order.
     pub fn digest(&self) -> f32 {
-        self.accepted.iter().fold(1i64, |acc, &token| (acc * 31 + i64::from(token)) % 1_000_003)
-            as f32
+        self.accepted.iter().fold(1i64, |acc, &token| {
+            (acc * 31 + i64::from(token)) % 1_000_003
+        }) as f32
     }
 }
 
@@ -71,7 +72,10 @@ pub static COUNTER: NodeDeclaration = NodeDeclaration {
     type_name: "TestCounter",
     summary: "Emits how many tokens have been committed since reset.",
     role: NodeRole::Ordinary,
-    contract: Contract { is_stateful: true, ..Contract::PURE },
+    contract: Contract {
+        is_stateful: true,
+        ..Contract::PURE
+    },
     cost_class: CostClass::Free,
     params: &[],
     factory: |_| Ok(Box::new(Counter)),
@@ -81,7 +85,11 @@ static COUNTER_PORTS: Ports = Ports::fixed(
     &[],
     &[
         PortSpec::new("count", SignalKind::Scalar, "Tokens committed so far."),
-        PortSpec::new("digest", SignalKind::Scalar, "Order-sensitive fold over those tokens."),
+        PortSpec::new(
+            "digest",
+            SignalKind::Scalar,
+            "Order-sensitive fold over those tokens.",
+        ),
     ],
 );
 
@@ -126,19 +134,33 @@ pub static SCALE: NodeDeclaration = NodeDeclaration {
     role: NodeRole::Ordinary,
     // Temperature's shape: every logit scaled by the same non-negative factor,
     // so the biggest stays the biggest and a sort upstream survives.
-    contract: Contract { preserves_sorting: true, ..Contract::PURE },
+    contract: Contract {
+        preserves_sorting: true,
+        ..Contract::PURE
+    },
     cost_class: CostClass::Free,
     params: &[ParamSpec {
         name: "factor",
-        ty: ParamType::Float { default: 1.0, range: Range { min: 0.0, max: 8.0 } },
+        ty: ParamType::Float {
+            default: 1.0,
+            range: Range { min: 0.0, max: 8.0 },
+        },
         description: "Logit multiplier.",
     }],
     factory: |_| Ok(Box::new(Scale)),
 };
 
 static SCALE_PORTS: Ports = Ports::fixed(
-    &[PortSpec::new("dist", SignalKind::Dist, "Candidates to scale.")],
-    &[PortSpec::new("dist", SignalKind::Dist, "The same candidates, scaled.")],
+    &[PortSpec::new(
+        "dist",
+        SignalKind::Dist,
+        "Candidates to scale.",
+    )],
+    &[PortSpec::new(
+        "dist",
+        SignalKind::Dist,
+        "The same candidates, scaled.",
+    )],
 );
 
 struct Scale;
@@ -177,14 +199,23 @@ pub static ROLL: NodeDeclaration = NodeDeclaration {
     type_name: "TestRoll",
     summary: "Draws one number from this instance's RNG stream.",
     role: NodeRole::Ordinary,
-    contract: Contract { is_stochastic: true, ..Contract::PURE },
+    contract: Contract {
+        is_stochastic: true,
+        ..Contract::PURE
+    },
     cost_class: CostClass::Free,
     params: &[],
     factory: |_| Ok(Box::new(Roll)),
 };
 
-static ROLL_PORTS: Ports =
-    Ports::fixed(&[], &[PortSpec::new("value", SignalKind::Scalar, "The drawn value.")]);
+static ROLL_PORTS: Ports = Ports::fixed(
+    &[],
+    &[PortSpec::new(
+        "value",
+        SignalKind::Scalar,
+        "The drawn value.",
+    )],
+);
 
 struct Roll;
 
@@ -231,20 +262,33 @@ pub static REQUIRE_NON_EMPTY: NodeDeclaration = NodeDeclaration {
     cost_class: CostClass::Free,
     params: &[ParamSpec {
         name: "on_empty",
-        ty: ParamType::Choice { default: OnEmpty::Error.variant(), variants: OnEmpty::VARIANTS },
+        ty: ParamType::Choice {
+            default: OnEmpty::Error.variant(),
+            variants: OnEmpty::VARIANTS,
+        },
         description: "What to do when the candidate set is empty.",
     }],
     factory: |config| {
         // A typed enum, not a string compared on every evaluation. The match in
         // `apply` is exhaustive, so adding a variant to the declaration without
         // handling it is a compile error.
-        Ok(Box::new(RequireNonEmpty { on_empty: config.choice_as("on_empty") }))
+        Ok(Box::new(RequireNonEmpty {
+            on_empty: config.choice_as("on_empty"),
+        }))
     },
 };
 
 static REQUIRE_NON_EMPTY_PORTS: Ports = Ports::fixed(
-    &[PortSpec::new("dist", SignalKind::Dist, "Candidates to check.")],
-    &[PortSpec::new("dist", SignalKind::Dist, "The same candidates.")],
+    &[PortSpec::new(
+        "dist",
+        SignalKind::Dist,
+        "Candidates to check.",
+    )],
+    &[PortSpec::new(
+        "dist",
+        SignalKind::Dist,
+        "The same candidates.",
+    )],
 );
 
 struct RequireNonEmpty {
@@ -289,7 +333,11 @@ pub static SPLIT: NodeDeclaration = NodeDeclaration {
 };
 
 static SPLIT_PORTS: Ports = Ports::fixed(
-    &[PortSpec::new("dist", SignalKind::Dist, "Candidates to copy.")],
+    &[PortSpec::new(
+        "dist",
+        SignalKind::Dist,
+        "Candidates to copy.",
+    )],
     &[
         PortSpec::new("a", SignalKind::Dist, "The first copy."),
         PortSpec::new("b", SignalKind::Dist, "The second copy."),
@@ -436,7 +484,9 @@ pub fn build(
     path: &sgraph_exec::InstancePath,
 ) -> Box<dyn Node> {
     let declaration = registry.get(type_name).expect("fixture type is registered");
-    registry.instantiate(&NodeConfig::new(declaration, path)).expect("fixture builds")
+    registry
+        .instantiate(&NodeConfig::new(declaration, path))
+        .expect("fixture builds")
 }
 
 /// A stream key for a node with no uid and no enclosing salted subgraph -- the
@@ -463,7 +513,11 @@ pub static TOP_K: NodeDeclaration = NodeDeclaration {
     },
     cost_class: CostClass::Free,
     params: &[],
-    factory: |_| Ok(Box::new(PassThrough { declaration: &TOP_K })),
+    factory: |_| {
+        Ok(Box::new(PassThrough {
+            declaration: &TOP_K,
+        }))
+    },
 };
 
 /// A wider gate, so a chain of the two can be served by one sort.
@@ -478,7 +532,11 @@ pub static TOP_P: NodeDeclaration = NodeDeclaration {
     },
     cost_class: CostClass::Free,
     params: &[],
-    factory: |_| Ok(Box::new(PassThrough { declaration: &TOP_P })),
+    factory: |_| {
+        Ok(Box::new(PassThrough {
+            declaration: &TOP_P,
+        }))
+    },
 };
 
 /// Adds a different number to each candidate, so anything can overtake
@@ -491,7 +549,11 @@ pub static PENALTY: NodeDeclaration = NodeDeclaration {
     contract: Contract::PURE,
     cost_class: CostClass::Free,
     params: &[],
-    factory: |_| Ok(Box::new(PassThrough { declaration: &PENALTY })),
+    factory: |_| {
+        Ok(Box::new(PassThrough {
+            declaration: &PENALTY,
+        }))
+    },
 };
 
 /// Reads the tail rather than the head, so its demand cannot merge with a
@@ -507,7 +569,11 @@ pub static TRIM_TAIL: NodeDeclaration = NodeDeclaration {
     },
     cost_class: CostClass::Free,
     params: &[],
-    factory: |_| Ok(Box::new(PassThrough { declaration: &TRIM_TAIL })),
+    factory: |_| {
+        Ok(Box::new(PassThrough {
+            declaration: &TRIM_TAIL,
+        }))
+    },
 };
 
 static DIST_THROUGH_PORTS: Ports = Ports::fixed(
@@ -556,8 +622,14 @@ pub static LOGITS: NodeDeclaration = NodeDeclaration {
     factory: |_| Ok(Box::new(Logits)),
 };
 
-static LOGITS_PORTS: Ports =
-    Ports::fixed(&[], &[PortSpec::new("dist", SignalKind::Dist, "The model's distribution.")]);
+static LOGITS_PORTS: Ports = Ports::fixed(
+    &[],
+    &[PortSpec::new(
+        "dist",
+        SignalKind::Dist,
+        "The model's distribution.",
+    )],
+);
 
 struct Logits;
 
@@ -588,14 +660,21 @@ pub static SAMPLE: NodeDeclaration = NodeDeclaration {
     type_name: "TestSample",
     summary: "Draws one token from a distribution.",
     role: NodeRole::Ordinary,
-    contract: Contract { is_stochastic: true, ..Contract::PURE },
+    contract: Contract {
+        is_stochastic: true,
+        ..Contract::PURE
+    },
     cost_class: CostClass::Free,
     params: &[],
     factory: |_| Ok(Box::new(Sample)),
 };
 
 static SAMPLE_PORTS: Ports = Ports::fixed(
-    &[PortSpec::new("dist", SignalKind::Dist, "Candidates to draw from.")],
+    &[PortSpec::new(
+        "dist",
+        SignalKind::Dist,
+        "Candidates to draw from.",
+    )],
     &[PortSpec::exactly_one("token", "The drawn token.")],
 );
 
@@ -632,7 +711,9 @@ pub static OUTPUT: NodeDeclaration = NodeDeclaration {
     cost_class: CostClass::Free,
     params: &[ParamSpec {
         name: "port",
-        ty: ParamType::Reference { space: NameSpace::Output },
+        ty: ParamType::Reference {
+            space: NameSpace::Output,
+        },
         description: "Which declared output this binds.",
     }],
     factory: |_| Ok(Box::new(Output)),
@@ -648,10 +729,16 @@ pub static DIST_OUTPUT: NodeDeclaration = NodeDeclaration {
     cost_class: CostClass::Free,
     params: &[ParamSpec {
         name: "port",
-        ty: ParamType::Reference { space: NameSpace::Output },
+        ty: ParamType::Reference {
+            space: NameSpace::Output,
+        },
         description: "Which declared output this binds.",
     }],
-    factory: |_| Ok(Box::new(DistBoundary { ports: &DIST_OUT_PORTS })),
+    factory: |_| {
+        Ok(Box::new(DistBoundary {
+            ports: &DIST_OUT_PORTS,
+        }))
+    },
 };
 
 /// Surfaces a declared workflow input as a signal. Absent from root workflows,
@@ -664,17 +751,35 @@ pub static INPUT: NodeDeclaration = NodeDeclaration {
     cost_class: CostClass::Free,
     params: &[ParamSpec {
         name: "port",
-        ty: ParamType::Reference { space: NameSpace::Input },
+        ty: ParamType::Reference {
+            space: NameSpace::Input,
+        },
         description: "Which declared input this surfaces.",
     }],
-    factory: |_| Ok(Box::new(DistBoundary { ports: &DIST_IN_PORTS })),
+    factory: |_| {
+        Ok(Box::new(DistBoundary {
+            ports: &DIST_IN_PORTS,
+        }))
+    },
 };
 
-static DIST_OUT_PORTS: Ports =
-    Ports::fixed(&[PortSpec::new("in", SignalKind::Dist, "The signal to expose.")], &[]);
+static DIST_OUT_PORTS: Ports = Ports::fixed(
+    &[PortSpec::new(
+        "in",
+        SignalKind::Dist,
+        "The signal to expose.",
+    )],
+    &[],
+);
 
-static DIST_IN_PORTS: Ports =
-    Ports::fixed(&[], &[PortSpec::new("out", SignalKind::Dist, "The exposed signal.")]);
+static DIST_IN_PORTS: Ports = Ports::fixed(
+    &[],
+    &[PortSpec::new(
+        "out",
+        SignalKind::Dist,
+        "The exposed signal.",
+    )],
+);
 
 /// Both boundary shapes. Spliced away during inlining, so `apply` runs only
 /// when such a node sits at the root, where it is the executor's commit point.
@@ -684,7 +789,11 @@ struct DistBoundary {
 
 impl Node for DistBoundary {
     fn declaration(&self) -> &'static NodeDeclaration {
-        if self.ports.outputs().is_empty() { &DIST_OUTPUT } else { &INPUT }
+        if self.ports.outputs().is_empty() {
+            &DIST_OUTPUT
+        } else {
+            &INPUT
+        }
     }
 
     fn ports(&self) -> &Ports {
@@ -707,7 +816,11 @@ impl Node for DistBoundary {
 }
 
 static OUTPUT_PORTS: Ports = Ports::fixed(
-    &[PortSpec::new("in", SignalKind::TokenSeq, "What the executor commits.")],
+    &[PortSpec::new(
+        "in",
+        SignalKind::TokenSeq,
+        "What the executor commits.",
+    )],
     &[],
 );
 
@@ -745,8 +858,14 @@ pub static MULTI_TOKEN: NodeDeclaration = NodeDeclaration {
     factory: |_| Ok(Box::new(MultiToken)),
 };
 
-static MULTI_TOKEN_PORTS: Ports =
-    Ports::fixed(&[], &[PortSpec::new("tokens", SignalKind::TokenSeq, "The proposal.")]);
+static MULTI_TOKEN_PORTS: Ports = Ports::fixed(
+    &[],
+    &[PortSpec::new(
+        "tokens",
+        SignalKind::TokenSeq,
+        "The proposal.",
+    )],
+);
 
 struct MultiToken;
 

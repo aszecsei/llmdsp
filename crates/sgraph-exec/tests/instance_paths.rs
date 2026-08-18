@@ -21,7 +21,10 @@ fn a_path_decomposes_into_the_subgraph_instances_that_contain_it() {
     // encoding has to be reversible, not merely injective.
     let nested = InstancePath::root("loop_a").unwrap().child("ctrl").unwrap();
     assert_eq!(nested.as_str(), "loop_a/ctrl");
-    assert_eq!(nested.segments().collect::<Vec<_>>(), vec!["loop_a", "ctrl"]);
+    assert_eq!(
+        nested.segments().collect::<Vec<_>>(),
+        vec!["loop_a", "ctrl"]
+    );
     assert_eq!(nested.leaf(), "ctrl");
     assert_eq!(nested.parent(), Some(path("loop_a")));
     assert_eq!(nested.depth(), 2);
@@ -38,7 +41,9 @@ fn a_node_id_may_not_contain_the_path_separator() {
     // path, and two unrelated nodes would share a state slot.
     assert_eq!(
         InstancePath::root("loop/sample"),
-        Err(PathError::SeparatorInSegment { id: "loop/sample".to_string() })
+        Err(PathError::SeparatorInSegment {
+            id: "loop/sample".to_string()
+        })
     );
     assert!(path("loop").child("a/b").is_err());
     assert_eq!(InstancePath::root(""), Err(PathError::EmptySegment));

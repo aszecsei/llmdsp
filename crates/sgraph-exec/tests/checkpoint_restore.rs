@@ -11,8 +11,7 @@ mod common;
 use common::{COUNTER, CounterState, registry};
 use proptest::prelude::*;
 use sgraph_exec::{
-    InstancePath, Node, NodeIndex, NodeState, RequestState, Signal, SignalPool, StateError,
-    TokenId,
+    InstancePath, Node, NodeIndex, NodeState, RequestState, Signal, SignalPool, StateError, TokenId,
 };
 
 const N_VOCAB: usize = 32;
@@ -39,13 +38,16 @@ impl Fixture {
         let counter_path = path("counter");
         let counter = common::build(&registry, "TestCounter", &counter_path);
         let counter_key = common::key_by_id(counter_path.as_str());
-        let counter_index =
-            state.insert(counter_path.clone(), &counter_key, counter.as_ref()).expect("fresh");
+        let counter_index = state
+            .insert(counter_path.clone(), &counter_key, counter.as_ref())
+            .expect("fresh");
 
         let roll_path = path("roll");
         let roll = common::build(&registry, "TestRoll", &roll_path);
         let roll_key = common::key_by_id(roll_path.as_str());
-        let roll_index = state.insert(roll_path.clone(), &roll_key, roll.as_ref()).expect("fresh");
+        let roll_index = state
+            .insert(roll_path.clone(), &roll_key, roll.as_ref())
+            .expect("fresh");
 
         Self {
             state,
@@ -60,7 +62,14 @@ impl Fixture {
     fn draw(&mut self) -> f32 {
         let (index, node) = &self.roll;
         self.state
-            .apply(*index, node.as_ref(), &mut self.pool, &[], &[], &mut self.outputs)
+            .apply(
+                *index,
+                node.as_ref(),
+                &mut self.pool,
+                &[],
+                &[],
+                &mut self.outputs,
+            )
             .expect("TestRoll has no parameters and cannot fail");
         self.outputs[0].expect_scalar()
     }
@@ -69,9 +78,19 @@ impl Fixture {
     fn history(&mut self) -> (f32, f32) {
         let (index, node) = &self.counter;
         self.state
-            .apply(*index, node.as_ref(), &mut self.pool, &[], &[], &mut self.outputs)
+            .apply(
+                *index,
+                node.as_ref(),
+                &mut self.pool,
+                &[],
+                &[],
+                &mut self.outputs,
+            )
             .expect("TestCounter cannot fail");
-        (self.outputs[0].expect_scalar(), self.outputs[1].expect_scalar())
+        (
+            self.outputs[0].expect_scalar(),
+            self.outputs[1].expect_scalar(),
+        )
     }
 
     fn count(&mut self) -> f32 {
@@ -97,22 +116,43 @@ fn state_is_keyed_by_instance_path_so_two_instances_do_not_share_it() {
     let registry = registry();
     let mut state = RequestState::new(1);
 
-    let left = InstancePath::root("loop_a").unwrap().child("counter").unwrap();
-    let right = InstancePath::root("loop_b").unwrap().child("counter").unwrap();
+    let left = InstancePath::root("loop_a")
+        .unwrap()
+        .child("counter")
+        .unwrap();
+    let right = InstancePath::root("loop_b")
+        .unwrap()
+        .child("counter")
+        .unwrap();
     let node = common::build(&registry, "TestCounter", &left);
     let left_key = common::key_by_id(left.as_str());
     let right_key = common::key_by_id(right.as_str());
-    let left_index = state.insert(left.clone(), &left_key, node.as_ref()).expect("fresh");
-    let right_index = state.insert(right.clone(), &right_key, node.as_ref()).expect("fresh");
+    let left_index = state
+        .insert(left.clone(), &left_key, node.as_ref())
+        .expect("fresh");
+    let right_index = state
+        .insert(right.clone(), &right_key, node.as_ref())
+        .expect("fresh");
 
     state.accept(left_index, node.as_ref(), &[10, 11]);
     state.accept(right_index, node.as_ref(), &[20]);
 
     let mut pool = SignalPool::new(N_VOCAB);
     let mut outputs = Vec::new();
-    state.apply(left_index, node.as_ref(), &mut pool, &[], &[], &mut outputs).unwrap();
+    state
+        .apply(left_index, node.as_ref(), &mut pool, &[], &[], &mut outputs)
+        .unwrap();
     assert_eq!(outputs[0].expect_scalar(), 2.0);
-    state.apply(right_index, node.as_ref(), &mut pool, &[], &[], &mut outputs).unwrap();
+    state
+        .apply(
+            right_index,
+            node.as_ref(),
+            &mut pool,
+            &[],
+            &[],
+            &mut outputs,
+        )
+        .unwrap();
     assert_eq!(outputs[0].expect_scalar(), 1.0);
 
     assert_eq!(state.index_of(&left), Some(left_index));
@@ -140,7 +180,9 @@ fn two_nodes_cannot_claim_the_same_instance_path() {
     let node = common::build(&registry, "TestCounter", &path);
 
     let key = common::key_by_id(path.as_str());
-    state.insert(path.clone(), &key, node.as_ref()).expect("first claim");
+    state
+        .insert(path.clone(), &key, node.as_ref())
+        .expect("first claim");
     assert_eq!(
         state.insert(path.clone(), &key, node.as_ref()),
         Err(StateError::DuplicatePath { path })
@@ -176,7 +218,9 @@ fn a_contract_that_disagrees_with_init_state_is_caught_when_the_node_is_register
         }
     }
 
-    RequestState::new(1).insert(path("liar"), &common::key_by_id("liar"), &Liar).ok();
+    RequestState::new(1)
+        .insert(path("liar"), &common::key_by_id("liar"), &Liar)
+        .ok();
 }
 
 // ------------------------------------------------------------ accept fold
@@ -275,7 +319,11 @@ fn a_checkpoint_from_a_different_graph_is_refused() {
     let registry = registry();
     let node = common::build(&registry, "TestCounter", &path("counter"));
     small
-        .insert(path("counter"), &common::key_by_id("counter"), node.as_ref())
+        .insert(
+            path("counter"),
+            &common::key_by_id("counter"),
+            node.as_ref(),
+        )
         .expect("fresh");
 
     let mut large = Fixture::new(1);
@@ -306,7 +354,9 @@ fn state_survives_a_snapshot_round_trip_through_the_blanket_impl() {
     // The blanket impl is what makes per-node snapshot code unnecessary. If a
     // state type's Clone and PartialEq disagree, the property test below
     // reports a false pass, so pin the round trip directly.
-    let original = CounterState { accepted: vec![7, 8, 9] };
+    let original = CounterState {
+        accepted: vec![7, 8, 9],
+    };
     let mut target = CounterState::default();
     let snapshot = original.snapshot();
     target.restore_from(snapshot.as_ref());

@@ -63,7 +63,10 @@ fn hash_is_independent_of_key_order() {
 #[test]
 fn hash_is_independent_of_whitespace_and_float_spelling() {
     // 0.8, 0.80 and 8e-1 are the same number; JCS normalizes the spelling.
-    let respelled = MIN_P_SOURCE.replace("0.8", "8e-1").replace("4.0", "4").replace("0.0", "0");
+    let respelled = MIN_P_SOURCE
+        .replace("0.8", "8e-1")
+        .replace("4.0", "4")
+        .replace("0.0", "0");
     assert_eq!(hash(MIN_P_SOURCE), hash(&respelled));
 
     let compact = serde_json::to_string(&parse(MIN_P_SOURCE)).unwrap();
@@ -77,7 +80,10 @@ fn hash_survives_a_serialize_parse_round_trip() {
         serde_json::from_str(&serde_json::to_string(&original).unwrap()).unwrap();
 
     assert_eq!(original, round_tripped);
-    assert_eq!(ContentHash::of(&original).unwrap(), ContentHash::of(&round_tripped).unwrap());
+    assert_eq!(
+        ContentHash::of(&original).unwrap(),
+        ContentHash::of(&round_tripped).unwrap()
+    );
 }
 
 // ------------------------------------------------------ dependence on meaning
@@ -104,15 +110,28 @@ fn every_limit_field_participates() {
     let baseline = ContentHash::of(&base).unwrap();
 
     let variants = [
-        Limits { max_consecutive_empty_commits: 99, ..Default::default() },
-        Limits { probe_recording_depth: 99, ..Default::default() },
-        Limits { max_cost_per_request: Some(1.5), ..Default::default() },
+        Limits {
+            max_consecutive_empty_commits: 99,
+            ..Default::default()
+        },
+        Limits {
+            probe_recording_depth: 99,
+            ..Default::default()
+        },
+        Limits {
+            max_cost_per_request: Some(1.5),
+            ..Default::default()
+        },
     ];
 
     for limits in variants {
         let mut workflow = base.clone();
         workflow.limits = limits.clone();
-        assert_ne!(baseline, ContentHash::of(&workflow).unwrap(), "limits {limits:?} not hashed");
+        assert_ne!(
+            baseline,
+            ContentHash::of(&workflow).unwrap(),
+            "limits {limits:?} not hashed"
+        );
     }
 }
 
@@ -163,9 +182,16 @@ fn a_subgraph_reference_participates_in_the_parent_hash() {
 fn parses_and_normalizes_case() {
     let upper = format!("sha256:{}", "AB".repeat(32));
     let parsed: ContentHash = upper.parse().unwrap();
-    assert_eq!(parsed.hex(), "ab".repeat(32), "hex should normalize to lowercase");
+    assert_eq!(
+        parsed.hex(),
+        "ab".repeat(32),
+        "hex should normalize to lowercase"
+    );
     // Equality is byte equality, so the type must not represent one hash two ways.
-    assert_eq!(parsed, upper.to_ascii_lowercase().parse::<ContentHash>().unwrap());
+    assert_eq!(
+        parsed,
+        upper.to_ascii_lowercase().parse::<ContentHash>().unwrap()
+    );
 }
 
 #[test]
@@ -196,7 +222,11 @@ fn hash_round_trips_through_serialization() {
     let original = ContentHash::of(&workflow).unwrap();
 
     let json = serde_json::to_string(&original).unwrap();
-    assert_eq!(json, format!("\"{original}\""), "should serialize as a bare string");
+    assert_eq!(
+        json,
+        format!("\"{original}\""),
+        "should serialize as a bare string"
+    );
 
     let parsed: ContentHash = serde_json::from_str(&json).unwrap();
     assert_eq!(original, parsed);

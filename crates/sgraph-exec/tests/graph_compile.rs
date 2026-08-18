@@ -43,13 +43,19 @@ fn compile_ok(source: &str) -> CompiledGraph {
 
 /// Every reason the workflow will not run.
 fn errors(source: &str) -> Vec<LoadError> {
-    compile_root(&parse(source), &registry(), &NoSubgraphs).expect_err("workflow should be rejected")
+    compile_root(&parse(source), &registry(), &NoSubgraphs)
+        .expect_err("workflow should be rejected")
 }
 
 /// As above, without the root conformance profile.
 fn only_embeddable_error(source: &str) -> LoadError {
-    let mut found = compile(&parse(source), &registry(), &NoSubgraphs).expect_err("should be rejected");
-    assert_eq!(found.len(), 1, "expected exactly one diagnostic, got {found:#?}");
+    let mut found =
+        compile(&parse(source), &registry(), &NoSubgraphs).expect_err("should be rejected");
+    assert_eq!(
+        found.len(),
+        1,
+        "expected exactly one diagnostic, got {found:#?}"
+    );
     found.remove(0)
 }
 
@@ -58,7 +64,11 @@ fn only_embeddable_error(source: &str) -> LoadError {
 /// errors is itself a defect.
 fn only_error(source: &str) -> LoadError {
     let mut found = errors(source);
-    assert_eq!(found.len(), 1, "expected exactly one diagnostic, got {found:#?}");
+    assert_eq!(
+        found.len(),
+        1,
+        "expected exactly one diagnostic, got {found:#?}"
+    );
     found.remove(0)
 }
 
@@ -130,7 +140,10 @@ fn edges_resolve_to_the_ports_they_name() {
     // Nothing binds `factor`, so it plans to its declared default.
     assert_eq!(
         scale.params(),
-        [ParamPlan { param: "factor", binding: ParamBinding::Literal(1.0) }]
+        [ParamPlan {
+            param: "factor",
+            binding: ParamBinding::Literal(1.0)
+        }]
     );
 }
 
@@ -190,7 +203,10 @@ fn a_multi_token_proposal_cannot_feed_a_port_that_means_the_token() {
     }"#;
     // Compiled as a subgraph: this fragment has no Logits source, and root
     // conformance is a separate question from whether the wiring type-checks.
-    assert!(matches!(only_embeddable_error(source), LoadError::ArityMismatch { .. }));
+    assert!(matches!(
+        only_embeddable_error(source),
+        LoadError::ArityMismatch { .. }
+    ));
 }
 
 #[test]
@@ -230,7 +246,12 @@ fn an_edge_to_a_node_that_does_not_exist_is_rejected() {
         { "from": { "node": "src", "port": "dist" }, "to": { "node": "ghost", "port": "in" } }
       ]
     }"#;
-    assert_eq!(only_error(source), LoadError::UnknownEdgeNode { id: "ghost".to_string() });
+    assert_eq!(
+        only_error(source),
+        LoadError::UnknownEdgeNode {
+            id: "ghost".to_string()
+        }
+    );
 }
 
 #[test]
@@ -248,7 +269,9 @@ fn an_unconnected_input_port_is_rejected_because_there_is_no_absent_signal() {
     }"#;
     assert_eq!(
         only_error(source),
-        LoadError::PortNotConnected { target: "out.in".to_string() }
+        LoadError::PortNotConnected {
+            target: "out.in".to_string()
+        }
     );
 }
 
@@ -271,7 +294,9 @@ fn a_port_fed_by_two_edges_is_rejected() {
     }"#;
     assert_eq!(
         only_error(source),
-        LoadError::PortDrivenTwice { target: "out.in".to_string() }
+        LoadError::PortDrivenTwice {
+            target: "out.in".to_string()
+        }
     );
 }
 
@@ -297,7 +322,10 @@ fn a_dist_may_not_fan_out_without_an_explicit_split() {
     }"#;
     assert_eq!(
         only_error(source),
-        LoadError::ImplicitDistFanOut { port: "src.dist".to_string(), consumers: 2 }
+        LoadError::ImplicitDistFanOut {
+            port: "src.dist".to_string(),
+            consumers: 2
+        }
     );
 }
 
@@ -358,11 +386,15 @@ fn a_parameter_cannot_be_driven_by_a_dist() {
     // input port it should have gone to is therefore empty.
     let found = errors(source);
     assert!(
-        found.iter().any(|e| matches!(e, LoadError::ParamNotDrivable { .. })),
+        found
+            .iter()
+            .any(|e| matches!(e, LoadError::ParamNotDrivable { .. })),
         "{found:#?}"
     );
     assert!(
-        found.iter().any(|e| matches!(e, LoadError::PortNotConnected { .. })),
+        found
+            .iter()
+            .any(|e| matches!(e, LoadError::PortNotConnected { .. })),
         "{found:#?}"
     );
 }
@@ -391,7 +423,10 @@ fn a_structural_parameter_is_not_a_wiring_target() {
     let LoadError::UnknownInputPort { available, .. } = only_error(source) else {
         panic!("a choice parameter should not be a wiring target");
     };
-    assert_eq!(available, "dist", "on_empty must not be offered as a target");
+    assert_eq!(
+        available, "dist",
+        "on_empty must not be offered as a target"
+    );
 }
 
 // ------------------------------------------------------------------ cycles
@@ -424,7 +459,11 @@ fn a_cycle_on_the_dist_path_is_reported_with_every_node_in_the_loop() {
     };
     assert!(cycle.contains(&"a".to_string()), "{cycle:?}");
     assert!(cycle.contains(&"b".to_string()), "{cycle:?}");
-    assert_eq!(cycle.first(), cycle.last(), "a cycle should be reported closed: {cycle:?}");
+    assert_eq!(
+        cycle.first(),
+        cycle.last(),
+        "a cycle should be reported closed: {cycle:?}"
+    );
 }
 
 // ------------------------------------------------------------ stream keys
@@ -450,7 +489,10 @@ fn two_stochastic_nodes_that_would_share_a_stream_are_rejected() {
     }"#;
     assert_eq!(
         only_error(source),
-        LoadError::StreamKeyCollision { first: "one".to_string(), second: "two".to_string() }
+        LoadError::StreamKeyCollision {
+            first: "one".to_string(),
+            second: "two".to_string()
+        }
     );
 }
 
@@ -513,7 +555,10 @@ fn a_root_workflows_output_is_a_token_seq() {
     }"#;
     assert_eq!(
         only_error(source),
-        LoadError::RootOutputType { name: "probe".to_string(), found: SignalKind::Scalar }
+        LoadError::RootOutputType {
+            name: "probe".to_string(),
+            found: SignalKind::Scalar
+        }
     );
 }
 
@@ -552,9 +597,12 @@ fn a_workflow_that_is_not_root_conforming_is_still_a_valid_subgraph() {
 
     // ...but only because of its interface. Its wiring still has to be sound:
     // `one.token` is unconnected here.
-    let embedded = compile(&workflow, &registry(), &NoSubgraphs).expect_err("wiring is still unsound");
+    let embedded =
+        compile(&workflow, &registry(), &NoSubgraphs).expect_err("wiring is still unsound");
     assert!(
-        embedded.iter().any(|e| matches!(e, LoadError::PortNotConnected { .. })),
+        embedded
+            .iter()
+            .any(|e| matches!(e, LoadError::PortNotConnected { .. })),
         "{embedded:#?}"
     );
 }
@@ -586,7 +634,12 @@ fn two_nodes_may_not_share_an_id() {
       ],
       "edges": []
     }"#;
-    assert_eq!(only_error(source), LoadError::DuplicateNodeId { id: "src".to_string() });
+    assert_eq!(
+        only_error(source),
+        LoadError::DuplicateNodeId {
+            id: "src".to_string()
+        }
+    );
 }
 
 #[test]
@@ -603,7 +656,13 @@ fn a_node_id_containing_the_path_separator_is_rejected_at_load() {
 #[test]
 fn a_future_schema_version_is_refused_before_anything_else_is_examined() {
     let source = r#"{ "schema_version": 99, "nodes": [ { "id": "?", "type": "Nope" } ] }"#;
-    assert_eq!(only_error(source), LoadError::SchemaVersion { found: 99, expected: 1 });
+    assert_eq!(
+        only_error(source),
+        LoadError::SchemaVersion {
+            found: 99,
+            expected: 1
+        }
+    );
 }
 
 #[test]
@@ -622,16 +681,22 @@ fn a_subgraph_reference_that_nothing_resolves_is_fatal() {
     let found = errors(source);
     assert_eq!(found.len(), 1, "{found:#?}");
     assert!(found[0].is_fatal());
-    assert!(matches!(found[0], LoadError::SubgraphNotFound { .. }), "{found:#?}");
+    assert!(
+        matches!(found[0], LoadError::SubgraphNotFound { .. }),
+        "{found:#?}"
+    );
 }
 
 #[test]
 fn an_empty_registry_reports_that_it_has_nothing_rather_than_a_bare_miss() {
     let workflow = parse(STRAIGHT_CHAIN);
-    let found = compile_root(&workflow, &NodeRegistry::new(), &NoSubgraphs).expect_err("nothing is registered");
+    let found = compile_root(&workflow, &NodeRegistry::new(), &NoSubgraphs)
+        .expect_err("nothing is registered");
     assert_eq!(found.len(), 1, "an unbuildable node is fatal: {found:#?}");
     assert!(
-        found[0].to_string().contains("no node types are registered"),
+        found[0]
+            .to_string()
+            .contains("no node types are registered"),
         "an empty palette should say so rather than trail off: {}",
         found[0]
     );
@@ -666,18 +731,27 @@ fn every_non_fatal_problem_is_reported_at_once() {
     // validator, so section 5.1's surface wants the whole list.
     let found = errors(THREE_PROBLEMS);
     assert!(
-        found.iter().any(|e| matches!(e, LoadError::SignalTypeMismatch { .. })),
+        found
+            .iter()
+            .any(|e| matches!(e, LoadError::SignalTypeMismatch { .. })),
         "{found:#?}"
     );
     assert!(
-        found.iter().any(|e| matches!(e, LoadError::PortNotConnected { .. })),
+        found
+            .iter()
+            .any(|e| matches!(e, LoadError::PortNotConnected { .. })),
         "{found:#?}"
     );
     assert!(
-        found.iter().any(|e| matches!(e, LoadError::StreamKeyCollision { .. })),
+        found
+            .iter()
+            .any(|e| matches!(e, LoadError::StreamKeyCollision { .. })),
         "{found:#?}"
     );
-    assert!(found.iter().all(|e| !e.is_fatal()), "none of these stop the load: {found:#?}");
+    assert!(
+        found.iter().all(|e| !e.is_fatal()),
+        "none of these stop the load: {found:#?}"
+    );
 }
 
 #[test]
@@ -685,14 +759,19 @@ fn a_workflow_with_non_fatal_problems_still_loads() {
     // The distinction the whole model turns on: these stop it running, not
     // reading. The Canvas has to be able to open a graph mid-edit and show the
     // faults rather than refuse the file.
-    let loaded = load_root(&parse(THREE_PROBLEMS), &registry(), &NoSubgraphs).expect("nothing fatal here");
+    let loaded =
+        load_root(&parse(THREE_PROBLEMS), &registry(), &NoSubgraphs).expect("nothing fatal here");
     assert!(!loaded.is_runnable());
     assert_eq!(loaded.nodes().len(), 5);
     assert_eq!(loaded.nodes()[0].id(), "src");
 
     let reported = loaded.errors().len();
     let returned = loaded.into_runnable().expect_err("not runnable");
-    assert_eq!(returned.len(), reported, "into_runnable must return what it reported");
+    assert_eq!(
+        returned.len(),
+        reported,
+        "into_runnable must return what it reported"
+    );
 }
 
 #[test]
@@ -720,13 +799,24 @@ fn a_fatal_error_stops_the_load_and_is_reported_alone() {
         { "from": { "node": "ghost", "port": "x" }, "to": { "node": "out", "port": "in" } }
       ]
     }"#;
-    let fatal = load_root(&parse(source), &registry(), &NoSubgraphs).expect_err("duplicate ids are fatal");
+    let fatal =
+        load_root(&parse(source), &registry(), &NoSubgraphs).expect_err("duplicate ids are fatal");
     assert!(fatal.is_fatal());
-    assert_eq!(fatal, LoadError::DuplicateNodeId { id: "src".to_string() });
+    assert_eq!(
+        fatal,
+        LoadError::DuplicateNodeId {
+            id: "src".to_string()
+        }
+    );
 
     // At the API boundary it is simply a one-element list, so a caller has a
     // single shape to handle.
-    assert_eq!(errors(source), vec![LoadError::DuplicateNodeId { id: "src".to_string() }]);
+    assert_eq!(
+        errors(source),
+        vec![LoadError::DuplicateNodeId {
+            id: "src".to_string()
+        }]
+    );
 }
 
 #[test]
@@ -746,7 +836,11 @@ fn a_rejected_edge_does_not_also_report_its_target_as_unconnected() {
       ]
     }"#;
     let found = errors(source);
-    assert_eq!(found.len(), 1, "one mistake should give one message: {found:#?}");
+    assert_eq!(
+        found.len(),
+        1,
+        "one mistake should give one message: {found:#?}"
+    );
 }
 
 #[test]
@@ -771,8 +865,10 @@ fn independent_cycles_are_each_reported() {
       ]
     }"#;
     let found = compile(&parse(source), &registry(), &NoSubgraphs).expect_err("two loops");
-    let cycles: Vec<&LoadError> =
-        found.iter().filter(|e| matches!(e, LoadError::Cycle { .. })).collect();
+    let cycles: Vec<&LoadError> = found
+        .iter()
+        .filter(|e| matches!(e, LoadError::Cycle { .. }))
+        .collect();
     assert_eq!(cycles.len(), 2, "{found:#?}");
 }
 
@@ -788,8 +884,14 @@ fn several_root_conformance_clauses_can_fail_together() {
       "edges": []
     }"#;
     let found = errors(source);
-    assert!(found.contains(&LoadError::RootHasInputs { count: 1 }), "{found:#?}");
-    assert!(found.contains(&LoadError::RootOutputCount { count: 0 }), "{found:#?}");
+    assert!(
+        found.contains(&LoadError::RootHasInputs { count: 1 }),
+        "{found:#?}"
+    );
+    assert!(
+        found.contains(&LoadError::RootOutputCount { count: 0 }),
+        "{found:#?}"
+    );
     assert!(found.contains(&LoadError::RootHasNoSource), "{found:#?}");
 }
 
@@ -812,7 +914,9 @@ fn a_workflow_that_only_fails_conformance_still_loads_as_a_subgraph() {
     let embedded = load(&parse(source), &registry(), &NoSubgraphs).expect("nothing fatal");
     assert_eq!(
         embedded.errors(),
-        [LoadError::PortNotConnected { target: "scale.dist".to_string() }]
+        [LoadError::PortNotConnected {
+            target: "scale.dist".to_string()
+        }]
     );
 }
 
@@ -869,15 +973,19 @@ fn a_choice_parameter_is_bound_by_naming_one_of_its_variants() {
     // The reason a binding admits text at all. Before this the mode could only
     // be written as a magic number, which would put it in the content hash and
     // on the Canvas node face as one.
-    let graph =
-        compile_ok(&bound_chain(r#", "params": { "on_empty": { "value": "ignore" } }"#, ""));
+    let graph = compile_ok(&bound_chain(
+        r#", "params": { "on_empty": { "value": "ignore" } }"#,
+        "",
+    ));
     assert_eq!(graph.len(), 5);
 }
 
 #[test]
 fn a_choice_bound_to_an_undeclared_variant_lists_the_ones_that_exist() {
-    let found =
-        errors(&bound_chain(r#", "params": { "on_empty": { "value": "keep_top_1" } }"#, ""));
+    let found = errors(&bound_chain(
+        r#", "params": { "on_empty": { "value": "keep_top_1" } }"#,
+        "",
+    ));
     assert_eq!(found.len(), 1, "{found:#?}");
     let LoadError::Binding { id, param, source } = &found[0] else {
         panic!("expected a binding error, got {found:#?}");
@@ -894,11 +1002,17 @@ fn a_choice_bound_to_an_undeclared_variant_lists_the_ones_that_exist() {
 
 #[test]
 fn a_choice_cannot_be_bound_to_a_number() {
-    let found = errors(&bound_chain(r#", "params": { "on_empty": { "value": 1 } }"#, ""));
+    let found = errors(&bound_chain(
+        r#", "params": { "on_empty": { "value": 1 } }"#,
+        "",
+    ));
     assert!(
         found.iter().any(|e| matches!(
             e,
-            LoadError::Binding { source: BindingError::NotAVariant { .. }, .. }
+            LoadError::Binding {
+                source: BindingError::NotAVariant { .. },
+                ..
+            }
         )),
         "{found:#?}"
     );
@@ -906,11 +1020,17 @@ fn a_choice_cannot_be_bound_to_a_number() {
 
 #[test]
 fn a_choice_cannot_be_bound_to_an_argument_because_arguments_are_numeric() {
-    let found = errors(&bound_chain(r#", "params": { "on_empty": { "$arg": "factor" } }"#, ""));
+    let found = errors(&bound_chain(
+        r#", "params": { "on_empty": { "$arg": "factor" } }"#,
+        "",
+    ));
     assert!(
         found.iter().any(|e| matches!(
             e,
-            LoadError::Binding { source: BindingError::StructuralFromArgument { .. }, .. }
+            LoadError::Binding {
+                source: BindingError::StructuralFromArgument { .. },
+                ..
+            }
         )),
         "{found:#?}"
     );
@@ -918,11 +1038,17 @@ fn a_choice_cannot_be_bound_to_an_argument_because_arguments_are_numeric() {
 
 #[test]
 fn a_numeric_parameter_cannot_be_bound_to_text() {
-    let found = errors(&bound_chain("", r#", "params": { "factor": { "value": "loud" } }"#));
+    let found = errors(&bound_chain(
+        "",
+        r#", "params": { "factor": { "value": "loud" } }"#,
+    ));
     assert!(
         found.iter().any(|e| matches!(
             e,
-            LoadError::Binding { source: BindingError::NotANumber { .. }, .. }
+            LoadError::Binding {
+                source: BindingError::NotANumber { .. },
+                ..
+            }
         )),
         "{found:#?}"
     );
@@ -932,11 +1058,17 @@ fn a_numeric_parameter_cannot_be_bound_to_text() {
 fn a_literal_is_checked_against_the_parameters_range_at_load() {
     // Not at the request that happens to use it: the value is written into the
     // artifact, so the artifact is what is wrong.
-    let found = errors(&bound_chain("", r#", "params": { "factor": { "value": 99.0 } }"#));
+    let found = errors(&bound_chain(
+        "",
+        r#", "params": { "factor": { "value": 99.0 } }"#,
+    ));
     assert!(
         found.iter().any(|e| matches!(
             e,
-            LoadError::Binding { source: BindingError::Value(_), .. }
+            LoadError::Binding {
+                source: BindingError::Value(_),
+                ..
+            }
         )),
         "{found:#?}"
     );
@@ -945,18 +1077,30 @@ fn a_literal_is_checked_against_the_parameters_range_at_load() {
 #[test]
 fn an_unbound_parameter_plans_to_its_declared_default() {
     let graph = compile_ok(&bound_chain("", ""));
-    assert_eq!(plan_for(&graph, "scale", "factor"), ParamBinding::Literal(1.0));
+    assert_eq!(
+        plan_for(&graph, "scale", "factor"),
+        ParamBinding::Literal(1.0)
+    );
 }
 
 #[test]
 fn a_literal_binding_plans_to_that_value() {
-    let graph = compile_ok(&bound_chain("", r#", "params": { "factor": { "value": 1.5 } }"#));
-    assert_eq!(plan_for(&graph, "scale", "factor"), ParamBinding::Literal(1.5));
+    let graph = compile_ok(&bound_chain(
+        "",
+        r#", "params": { "factor": { "value": 1.5 } }"#,
+    ));
+    assert_eq!(
+        plan_for(&graph, "scale", "factor"),
+        ParamBinding::Literal(1.5)
+    );
 }
 
 #[test]
 fn an_argument_binding_plans_to_the_argument() {
-    let graph = compile_ok(&bound_chain("", r#", "params": { "factor": { "$arg": "factor" } }"#));
+    let graph = compile_ok(&bound_chain(
+        "",
+        r#", "params": { "factor": { "$arg": "factor" } }"#,
+    ));
     assert_eq!(
         plan_for(&graph, "scale", "factor"),
         ParamBinding::Argument("factor".to_string())
@@ -968,11 +1112,17 @@ fn an_argument_that_ranges_wider_than_the_parameter_fails_at_load() {
     // Section 4.6's containment check, at the root rather than across a
     // subgraph boundary: a request could otherwise supply a value the parameter
     // rejects, and the failure would arrive per-request rather than per-file.
-    let found = errors(&bound_chain("", r#", "params": { "factor": { "$arg": "wide" } }"#));
+    let found = errors(&bound_chain(
+        "",
+        r#", "params": { "factor": { "$arg": "wide" } }"#,
+    ));
     assert!(
         found.iter().any(|e| matches!(
             e,
-            LoadError::Binding { source: BindingError::RangeNotContained { .. }, .. }
+            LoadError::Binding {
+                source: BindingError::RangeNotContained { .. },
+                ..
+            }
         )),
         "{found:#?}"
     );
@@ -980,9 +1130,14 @@ fn an_argument_that_ranges_wider_than_the_parameter_fails_at_load() {
 
 #[test]
 fn a_binding_to_an_undeclared_argument_lists_what_is_declared() {
-    let found = errors(&bound_chain("", r#", "params": { "factor": { "$arg": "nope" } }"#));
-    let Some(LoadError::Binding { source: BindingError::UnknownArgument { declared, .. }, .. }) =
-        found.first()
+    let found = errors(&bound_chain(
+        "",
+        r#", "params": { "factor": { "$arg": "nope" } }"#,
+    ));
+    let Some(LoadError::Binding {
+        source: BindingError::UnknownArgument { declared, .. },
+        ..
+    }) = found.first()
     else {
         panic!("expected an unknown-argument error, got {found:#?}");
     };
@@ -993,7 +1148,10 @@ fn a_binding_to_an_undeclared_argument_lists_what_is_declared() {
 fn a_binding_naming_no_parameter_is_reported_once() {
     // Once, not twice: the structural pass skips it precisely so the binding
     // pass can be the single place that reports it.
-    let found = errors(&bound_chain("", r#", "params": { "gain": { "value": 1.0 } }"#));
+    let found = errors(&bound_chain(
+        "",
+        r#", "params": { "gain": { "value": 1.0 } }"#,
+    ));
     assert_eq!(found.len(), 1, "{found:#?}");
     assert!(
         matches!(
@@ -1027,7 +1185,10 @@ fn an_edge_outranks_a_literal_written_alongside_it() {
       ]
     }"#;
     let graph = compile_ok(source);
-    assert!(matches!(plan_for(&graph, "scale", "factor"), ParamBinding::Edge(_)));
+    assert!(matches!(
+        plan_for(&graph, "scale", "factor"),
+        ParamBinding::Edge(_)
+    ));
 }
 
 #[test]

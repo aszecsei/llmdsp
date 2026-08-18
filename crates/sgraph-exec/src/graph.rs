@@ -79,7 +79,9 @@ pub enum LoadError {
         source: PathError,
     },
 
-    #[error("two nodes share the id {id:?}; ids address nodes in every edge, so one would shadow the other")]
+    #[error(
+        "two nodes share the id {id:?}; ids address nodes in every edge, so one would shadow the other"
+    )]
     DuplicateNodeId { id: String },
 
     #[error("node {id:?}: {source}")]
@@ -96,7 +98,11 @@ pub enum LoadError {
         "node {id:?} pins subgraph {expected}, but what resolved hashes to {found}. A child \
          edited out from under its parent would otherwise be a silently different sampler."
     )]
-    SubgraphHashMismatch { id: String, expected: String, found: String },
+    SubgraphHashMismatch {
+        id: String,
+        expected: String,
+        found: String,
+    },
 
     #[error("node {id:?} embeds a subgraph that transitively embeds itself: {}", .cycle.join(" -> "))]
     SubgraphCycle { id: String, cycle: Vec<String> },
@@ -123,19 +129,34 @@ pub enum LoadError {
     ConstraintWidened { id: String, detail: String },
 
     #[error("node {id:?} ({node_type}) has no output port named {port:?}; it has: {available}")]
-    UnknownOutputPort { id: String, node_type: &'static str, port: String, available: String },
+    UnknownOutputPort {
+        id: String,
+        node_type: &'static str,
+        port: String,
+        available: String,
+    },
 
     #[error(
         "node {id:?} ({node_type}) has no input port or drivable parameter named {port:?}; \
          it has: {available}"
     )]
-    UnknownInputPort { id: String, node_type: &'static str, port: String, available: String },
+    UnknownInputPort {
+        id: String,
+        node_type: &'static str,
+        port: String,
+        available: String,
+    },
 
     #[error(
         "edge {from} -> {to} carries a {produced:?} into a port declared {expected:?}; \
          signal types are checked at load so a mismatch cannot reach a node"
     )]
-    SignalTypeMismatch { from: String, to: String, produced: SignalKind, expected: SignalKind },
+    SignalTypeMismatch {
+        from: String,
+        to: String,
+        produced: SignalKind,
+        expected: SignalKind,
+    },
 
     #[error(
         "edge {from} -> {to} may deliver several tokens, but that port means \"the token\" \
@@ -147,7 +168,12 @@ pub enum LoadError {
         "edge {from} -> {to} drives parameter {param:?} with a {produced:?}; only scalar and \
          bool signals can drive a parameter (section 4.5)"
     )]
-    ParamNotDrivable { from: String, to: String, param: String, produced: SignalKind },
+    ParamNotDrivable {
+        from: String,
+        to: String,
+        param: String,
+        produced: SignalKind,
+    },
 
     #[error("{target} is fed by more than one edge; every port carries exactly one value (D11)")]
     PortDrivenTwice { target: String },
@@ -181,13 +207,19 @@ pub enum LoadError {
     )]
     RootHasInputs { count: usize },
 
-    #[error("not root-conforming: a root workflow declares exactly one output, and this one declares {count}")]
+    #[error(
+        "not root-conforming: a root workflow declares exactly one output, and this one declares {count}"
+    )]
     RootOutputCount { count: usize },
 
-    #[error("not root-conforming: a root workflow's single output is a token_seq, and {name:?} is a {found:?}")]
+    #[error(
+        "not root-conforming: a root workflow's single output is a token_seq, and {name:?} is a {found:?}"
+    )]
     RootOutputType { name: String, found: SignalKind },
 
-    #[error("not root-conforming: a root workflow contains at least one Logits source, and this one contains none")]
+    #[error(
+        "not root-conforming: a root workflow contains at least one Logits source, and this one contains none"
+    )]
     RootHasNoSource,
 }
 
@@ -267,13 +299,13 @@ pub struct LoadedNode {
 }
 
 impl LoadedNode {
-    pub fn new(
-        id: String,
-        path: InstancePath,
-        stream_key: StreamKey,
-        node: Box<dyn Node>,
-    ) -> Self {
-        Self { id, path, stream_key, node }
+    pub fn new(id: String, path: InstancePath, stream_key: StreamKey, node: Box<dyn Node>) -> Self {
+        Self {
+            id,
+            path,
+            stream_key,
+            node,
+        }
     }
 
     /// How this node reads in a diagnostic: its instance path, which after
@@ -492,7 +524,11 @@ impl CompiledGraph {
         let mut state = RequestState::new(seed);
         for compiled in &self.nodes {
             state
-                .insert(compiled.path.clone(), &compiled.stream_key, compiled.node.as_ref())
+                .insert(
+                    compiled.path.clone(),
+                    &compiled.stream_key,
+                    compiled.node.as_ref(),
+                )
                 .expect("compile assigns each node a distinct instance path");
         }
         state
@@ -541,7 +577,9 @@ impl Loaded {
         if !self.errors.is_empty() {
             return Err(self.errors);
         }
-        let order = self.order.expect("an unschedulable graph records a cycle error");
+        let order = self
+            .order
+            .expect("an unschedulable graph records a cycle error");
         Ok(assemble(self.nodes, self.wiring, self.params, &order))
     }
 }
@@ -587,7 +625,9 @@ pub fn compile(
     registry: &NodeRegistry,
     resolver: &impl SubgraphResolver,
 ) -> Result<CompiledGraph, Vec<LoadError>> {
-    load(workflow, registry, resolver).map_err(|fatal| vec![fatal])?.into_runnable()
+    load(workflow, registry, resolver)
+        .map_err(|fatal| vec![fatal])?
+        .into_runnable()
 }
 
 /// [`load_root`] followed by [`Loaded::into_runnable`].
@@ -596,7 +636,9 @@ pub fn compile_root(
     registry: &NodeRegistry,
     resolver: &impl SubgraphResolver,
 ) -> Result<CompiledGraph, Vec<LoadError>> {
-    load_root(workflow, registry, resolver).map_err(|fatal| vec![fatal])?.into_runnable()
+    load_root(workflow, registry, resolver)
+        .map_err(|fatal| vec![fatal])?
+        .into_runnable()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -620,7 +662,12 @@ fn load_inner(
 
     let mut errors = Vec::new();
     let expansion = expand(workflow, registry, resolver, &mut errors)?;
-    let Expansion { nodes, edges, bindings, dropped } = expansion;
+    let Expansion {
+        nodes,
+        edges,
+        bindings,
+        dropped,
+    } = expansion;
 
     let wiring = resolve_edges(&edges, &nodes, &dropped, &mut errors);
     let params = resolve_bindings(workflow, &nodes, &bindings, &wiring, &mut errors);
@@ -634,7 +681,13 @@ fn load_inner(
         !errors.iter().any(LoadError::is_fatal),
         "a fatal error must return immediately rather than join the collected list"
     );
-    Ok(Loaded { nodes, wiring, params, order, errors })
+    Ok(Loaded {
+        nodes,
+        wiring,
+        params,
+        order,
+        errors,
+    })
 }
 
 // ------------------------------------------------------------------ edges
@@ -711,12 +764,20 @@ fn resolve_edges(
             continue;
         }
 
-        let resolved = PortSource { node: edge.from.node, port: out_port };
+        let resolved = PortSource {
+            node: edge.from.node,
+            port: out_port,
+        };
         if wiring.into.insert((edge.to.node, sink), resolved).is_some() {
-            errors.push(LoadError::PortDrivenTwice { target: edge.to_label.clone() });
+            errors.push(LoadError::PortDrivenTwice {
+                target: edge.to_label.clone(),
+            });
             continue;
         }
-        *wiring.fan_out.entry((edge.from.node, out_port)).or_insert(0) += 1;
+        *wiring
+            .fan_out
+            .entry((edge.from.node, out_port))
+            .or_insert(0) += 1;
     }
 
     check_every_input_connected(built, &wiring, &attempted, errors);
@@ -742,7 +803,10 @@ fn check_port_compatibility(
     // "the token". The reverse is fine: exactly one is a legal value wherever
     // any number is accepted.
     if in_spec.arity == Arity::ExactlyOne && out_spec.arity != Arity::ExactlyOne {
-        return Err(LoadError::ArityMismatch { from: from.to_string(), to: to.to_string() });
+        return Err(LoadError::ArityMismatch {
+            from: from.to_string(),
+            to: to.to_string(),
+        });
     }
     Ok(())
 }
@@ -767,14 +831,16 @@ fn check_param_drivable(
 
 fn find_output(producer: &LoadedNode, port: &str) -> Result<usize, LoadError> {
     let ports = producer.node().ports();
-    ports.outputs().iter().position(|spec| spec.name == port).ok_or_else(|| {
-        LoadError::UnknownOutputPort {
+    ports
+        .outputs()
+        .iter()
+        .position(|spec| spec.name == port)
+        .ok_or_else(|| LoadError::UnknownOutputPort {
             id: producer.id().to_string(),
             node_type: producer.node().declaration().type_name,
             port: port.to_string(),
             available: names(ports.outputs().iter().map(|spec| spec.name)),
-        }
-    })
+        })
 }
 
 /// Resolves an edge's destination, which is either an input port or a dynamic
@@ -842,7 +908,11 @@ fn check_dist_fan_out(built: &[LoadedNode], wiring: &Wiring, errors: &mut Vec<Lo
 
 fn names<'a>(iter: impl Iterator<Item = &'a str>) -> String {
     let collected: Vec<&str> = iter.collect();
-    if collected.is_empty() { "(none)".to_string() } else { collected.join(", ") }
+    if collected.is_empty() {
+        "(none)".to_string()
+    } else {
+        collected.join(", ")
+    }
 }
 
 // -------------------------------------------------------------- bindings
@@ -907,7 +977,10 @@ fn resolve_bindings(
                     None => ParamBinding::Literal(default_of(spec)),
                 }
             };
-            plan.push(ParamPlan { param: spec.name, binding });
+            plan.push(ParamPlan {
+                param: spec.name,
+                binding,
+            });
         }
         plans.push(plan);
     }
@@ -916,7 +989,9 @@ fn resolve_bindings(
 }
 
 fn default_of(spec: &ParamSpec) -> f64 {
-    spec.ty.default_value().expect("a dynamic parameter has a numeric default")
+    spec.ty
+        .default_value()
+        .expect("a dynamic parameter has a numeric default")
 }
 
 /// Static range containment across a binding (section 4.6).
@@ -925,17 +1000,17 @@ fn default_of(spec: &ParamSpec) -> f64 {
 /// load, not at the request that happens to exceed it. Where either side
 /// declares no range there is nothing to prove statically, and the per-request
 /// check still catches a bad value.
-fn check_argument(
-    root: &Workflow,
-    spec: &ParamSpec,
-    argument: &str,
-) -> Result<(), BindingError> {
+fn check_argument(root: &Workflow, spec: &ParamSpec, argument: &str) -> Result<(), BindingError> {
     let Some(declared) = root.find_argument(argument) else {
         let mut names: Vec<&str> = root.arguments.iter().map(|a| a.name.as_str()).collect();
         names.sort_unstable();
         return Err(BindingError::UnknownArgument {
             argument: argument.to_string(),
-            declared: if names.is_empty() { "(none)".to_string() } else { names.join(", ") },
+            declared: if names.is_empty() {
+                "(none)".to_string()
+            } else {
+                names.join(", ")
+            },
         });
     };
 
@@ -964,7 +1039,9 @@ fn schedule(
     errors: &mut Vec<LoadError>,
 ) -> Option<Vec<usize>> {
     let mut graph: DiGraph<usize, ()> = DiGraph::new();
-    let indices: Vec<PetIndex> = (0..built.len()).map(|index| graph.add_node(index)).collect();
+    let indices: Vec<PetIndex> = (0..built.len())
+        .map(|index| graph.add_node(index))
+        .collect();
     for (&(consumer, _), source) in &wiring.into {
         graph.add_edge(indices[source.node], indices[consumer], ());
     }
@@ -976,11 +1053,15 @@ fn schedule(
     let mut cyclic = false;
     for component in tarjan_scc(&graph) {
         let is_cycle = component.len() > 1
-            || component.first().is_some_and(|&node| graph.find_edge(node, node).is_some());
+            || component
+                .first()
+                .is_some_and(|&node| graph.find_edge(node, node).is_some());
         if is_cycle {
             cyclic = true;
-            let mut cycle: Vec<String> =
-                component.iter().map(|&node| built[graph[node]].id().to_string()).collect();
+            let mut cycle: Vec<String> = component
+                .iter()
+                .map(|&node| built[graph[node]].id().to_string())
+                .collect();
             cycle.reverse();
             if let Some(first) = cycle.first().cloned() {
                 cycle.push(first);
@@ -1008,7 +1089,10 @@ fn schedule(
 /// nothing.
 fn check_stream_keys(built: &[LoadedNode], errors: &mut Vec<LoadError>) {
     let mut seen: HashMap<&StreamKey, &str> = HashMap::new();
-    for b in built.iter().filter(|b| b.node().declaration().contract.is_stochastic) {
+    for b in built
+        .iter()
+        .filter(|b| b.node().declaration().contract.is_stochastic)
+    {
         // Every later collision is reported against the first claimant, so N
         // copies give N-1 errors rather than one per pair.
         if let Some(first) = seen.insert(b.stream_key(), b.id()) {
@@ -1028,13 +1112,11 @@ fn check_stream_keys(built: &[LoadedNode], errors: &mut Vec<LoadError>) {
 /// that it declares inputs *and* has no source. The output type is the one
 /// dependent case, since there is nothing to type-check unless there is exactly
 /// one output.
-fn check_root_conformance(
-    workflow: &Workflow,
-    built: &[LoadedNode],
-    errors: &mut Vec<LoadError>,
-) {
+fn check_root_conformance(workflow: &Workflow, built: &[LoadedNode], errors: &mut Vec<LoadError>) {
     if !workflow.inputs.is_empty() {
-        errors.push(LoadError::RootHasInputs { count: workflow.inputs.len() });
+        errors.push(LoadError::RootHasInputs {
+            count: workflow.inputs.len(),
+        });
     }
 
     match workflow.outputs.as_slice() {
@@ -1045,11 +1127,14 @@ fn check_root_conformance(
             });
         }
         [_] => {}
-        outputs => errors.push(LoadError::RootOutputCount { count: outputs.len() }),
+        outputs => errors.push(LoadError::RootOutputCount {
+            count: outputs.len(),
+        }),
     }
 
-    let has_source =
-        built.iter().any(|b| b.node().declaration().role == NodeRole::LogitsSource);
+    let has_source = built
+        .iter()
+        .any(|b| b.node().declaration().role == NodeRole::LogitsSource);
     if !has_source {
         errors.push(LoadError::RootHasNoSource);
     }
@@ -1073,11 +1158,16 @@ fn assemble(
     // connected by now: an unconnected one is an error, and an errored load
     // never reaches here.
     let placeholder = PortSource { node: 0, port: 0 };
-    let mut inputs: Vec<Vec<PortSource>> =
-        built.iter().map(|b| vec![placeholder; b.node.ports().inputs().len()]).collect();
+    let mut inputs: Vec<Vec<PortSource>> = built
+        .iter()
+        .map(|b| vec![placeholder; b.node.ports().inputs().len()])
+        .collect();
 
     for ((consumer, sink), source) in wiring.into {
-        let rewritten = PortSource { node: rank[source.node], port: source.port };
+        let rewritten = PortSource {
+            node: rank[source.node],
+            port: source.port,
+        };
         if let SinkKey::Port(port) = sink {
             inputs[consumer][port] = rewritten;
         }
@@ -1088,7 +1178,10 @@ fn assemble(
     let mut params = params;
     for plan in params.iter_mut().flatten() {
         if let ParamBinding::Edge(source) = &mut plan.binding {
-            *source = PortSource { node: rank[source.node], port: source.port };
+            *source = PortSource {
+                node: rank[source.node],
+                port: source.port,
+            };
         }
     }
 
@@ -1112,7 +1205,9 @@ fn assemble(
     let mut nodes: Vec<CompiledNode> = order
         .iter()
         .map(|&original| {
-            pending[original].take().expect("each index appears exactly once in a topo order")
+            pending[original]
+                .take()
+                .expect("each index appears exactly once in a topo order")
         })
         .collect();
 
@@ -1150,14 +1245,25 @@ fn assign_releases(nodes: &mut [CompiledNode]) {
         });
         for source in node.inputs.iter().chain(driven) {
             let reader = &mut last_reader[source.node][source.port];
-            *reader = if *reader == usize::MAX { index } else { (*reader).max(index) };
+            *reader = if *reader == usize::MAX {
+                index
+            } else {
+                (*reader).max(index)
+            };
         }
     }
 
     for (producer, ports) in last_reader.into_iter().enumerate() {
         for (port, reader) in ports.into_iter().enumerate() {
-            let at = if reader == usize::MAX { producer } else { reader };
-            nodes[at].releases.push(PortSource { node: producer, port });
+            let at = if reader == usize::MAX {
+                producer
+            } else {
+                reader
+            };
+            nodes[at].releases.push(PortSource {
+                node: producer,
+                port,
+            });
         }
     }
 }
@@ -1228,11 +1334,18 @@ fn assign_sorts(nodes: &mut [CompiledNode]) {
         // a gate in between may have thrown most of the set away, and sorting
         // what survives is cheaper than sorting what did not.
         let own = contract.sort;
-        let sort_before =
-            if incoming.satisfies(own) { SortRequirement::None } else { demand[index] };
+        let sort_before = if incoming.satisfies(own) {
+            SortRequirement::None
+        } else {
+            demand[index]
+        };
         nodes[index].sort_before = sort_before;
 
-        let established = if sort_before.is_none() { incoming } else { sort_before };
+        let established = if sort_before.is_none() {
+            incoming
+        } else {
+            sort_before
+        };
         guarantee[index] = if contract.preserves_sorting && !established.is_none() {
             established
         } else {

@@ -84,13 +84,16 @@ impl Fixture {
     }
 
     fn errors(&self, source: &str) -> Vec<LoadError> {
-        compile_root(&parse(source), &registry(), &self.library)
-            .expect_err("should be rejected")
+        compile_root(&parse(source), &registry(), &self.library).expect_err("should be rejected")
     }
 }
 
 fn paths(graph: &CompiledGraph) -> Vec<&str> {
-    graph.nodes().iter().map(|node| node.path().as_str()).collect()
+    graph
+        .nodes()
+        .iter()
+        .map(|node| node.path().as_str())
+        .collect()
 }
 
 // -------------------------------------------------------------- inlining
@@ -114,7 +117,10 @@ fn a_childs_node_is_keyed_by_the_path_it_sits_at() {
 
     let scale = &graph.nodes()[1];
     assert_eq!(scale.path().as_str(), "loop_a/scale");
-    assert_eq!(scale.path().parent().map(|p| p.as_str().to_string()), Some("loop_a".to_string()));
+    assert_eq!(
+        scale.path().parent().map(|p| p.as_str().to_string()),
+        Some("loop_a".to_string())
+    );
     assert_eq!(scale.path().leaf(), "scale");
 }
 
@@ -127,10 +133,18 @@ fn the_parents_edges_are_joined_straight_to_the_childs_nodes() {
 
     let scale = &graph.nodes()[1];
     assert_eq!(scale.inputs().len(), 1);
-    assert_eq!(scale.inputs()[0].node, 0, "should read straight from `logits`");
+    assert_eq!(
+        scale.inputs()[0].node,
+        0,
+        "should read straight from `logits`"
+    );
 
     let pick = &graph.nodes()[2];
-    assert_eq!(pick.inputs()[0].node, 1, "should read straight from the child's scale");
+    assert_eq!(
+        pick.inputs()[0].node,
+        1,
+        "should read straight from the child's scale"
+    );
 }
 
 #[test]
@@ -152,11 +166,17 @@ fn a_wiring_fault_inside_a_child_is_caught_by_the_ordinary_checks() {
     }"#;
     let mut library = WorkflowLibrary::new();
     let hash = library.insert(parse(broken));
-    let found = compile_root(&parse(&parent_with(&hash, "", "", "")), &registry(), &library)
-        .expect_err("the child is unsound");
+    let found = compile_root(
+        &parse(&parent_with(&hash, "", "", "")),
+        &registry(),
+        &library,
+    )
+    .expect_err("the child is unsound");
 
     assert!(
-        found.iter().any(|e| matches!(e, LoadError::SignalTypeMismatch { .. })),
+        found
+            .iter()
+            .any(|e| matches!(e, LoadError::SignalTypeMismatch { .. })),
         "{found:#?}"
     );
 }
@@ -169,17 +189,27 @@ fn a_child_argument_the_parent_leaves_alone_takes_the_childs_default() {
     let graph = fixture.compile(&parent_with(&fixture.child, "", "", ""));
 
     let scale = &graph.nodes()[1];
-    assert_eq!(scale.param("factor").unwrap().binding, ParamBinding::Literal(1.0));
+    assert_eq!(
+        scale.param("factor").unwrap().binding,
+        ParamBinding::Literal(1.0)
+    );
 }
 
 #[test]
 fn a_parent_may_bind_a_child_argument_to_a_literal() {
     let fixture = fixture();
-    let graph = fixture
-        .compile(&parent_with(&fixture.child, r#", "params": { "gain": { "value": 2.5 } }"#, "", ""));
+    let graph = fixture.compile(&parent_with(
+        &fixture.child,
+        r#", "params": { "gain": { "value": 2.5 } }"#,
+        "",
+        "",
+    ));
 
     let scale = &graph.nodes()[1];
-    assert_eq!(scale.param("factor").unwrap().binding, ParamBinding::Literal(2.5));
+    assert_eq!(
+        scale.param("factor").unwrap().binding,
+        ParamBinding::Literal(2.5)
+    );
 }
 
 #[test]
@@ -221,7 +251,10 @@ fn a_child_argument_may_be_driven_by_an_edge() {
         .find(|node| node.path().as_str() == "loop_a/scale")
         .expect("inlined");
     assert!(
-        matches!(scale.param("factor").unwrap().binding, ParamBinding::Edge(_)),
+        matches!(
+            scale.param("factor").unwrap().binding,
+            ParamBinding::Edge(_)
+        ),
         "{:?}",
         scale.param("factor")
     );
@@ -236,15 +269,25 @@ fn binding_a_wider_argument_into_a_narrower_child_fails_at_load() {
     let mut library = WorkflowLibrary::new();
     let hash = library.insert(parse(&narrow));
 
-    let source = parent_with(&hash, r#", "params": { "gain": { "$arg": "strength" } }"#, "", "");
+    let source = parent_with(
+        &hash,
+        r#", "params": { "gain": { "$arg": "strength" } }"#,
+        "",
+        "",
+    );
     let found = compile_root(&parse(&source), &registry(), &library);
     // The root argument's own range is what has to fit; the check runs where
     // the parameter inside the child is resolved.
-    let Err(found) = found else { panic!("0-2 does not fit inside 0-1") };
+    let Err(found) = found else {
+        panic!("0-2 does not fit inside 0-1")
+    };
     assert!(
         found.iter().any(|e| matches!(
             e,
-            LoadError::Binding { source: BindingError::RangeNotContained { .. }, .. }
+            LoadError::Binding {
+                source: BindingError::RangeNotContained { .. },
+                ..
+            }
         )),
         "{found:#?}"
     );
@@ -253,12 +296,20 @@ fn binding_a_wider_argument_into_a_narrower_child_fails_at_load() {
 #[test]
 fn a_literal_outside_the_childs_range_fails_at_load() {
     let fixture = fixture();
-    let found =
-        fixture.errors(&parent_with(&fixture.child, r#", "params": { "gain": { "value": 9.0 } }"#, "", ""));
+    let found = fixture.errors(&parent_with(
+        &fixture.child,
+        r#", "params": { "gain": { "value": 9.0 } }"#,
+        "",
+        "",
+    ));
     assert!(
-        found
-            .iter()
-            .any(|e| matches!(e, LoadError::Binding { source: BindingError::Value(_), .. })),
+        found.iter().any(|e| matches!(
+            e,
+            LoadError::Binding {
+                source: BindingError::Value(_),
+                ..
+            }
+        )),
         "{found:#?}"
     );
 }
@@ -336,7 +387,13 @@ fn extracting_a_region_into_a_subgraph_leaves_its_stream_alone() {
 
     // ...while the instance path, which keys state, does move with the node.
     assert_eq!(
-        extracted.nodes().iter().find(|n| n.path().leaf() == "pick").unwrap().path().as_str(),
+        extracted
+            .nodes()
+            .iter()
+            .find(|n| n.path().leaf() == "pick")
+            .unwrap()
+            .path()
+            .as_str(),
         "loop_a/pick"
     );
 }
@@ -394,14 +451,23 @@ fn two_instances_of_one_subgraph_are_rejected_unless_the_copy_is_salted() {
     let unsalted = compile_root(&parse(&twice("")), &registry(), &library)
         .expect_err("both instances share a stream");
     assert!(
-        unsalted.iter().any(|e| matches!(e, LoadError::StreamKeyCollision { .. })),
+        unsalted
+            .iter()
+            .any(|e| matches!(e, LoadError::StreamKeyCollision { .. })),
         "{unsalted:#?}"
     );
 
     let salted = twice(r#", "stream_salt": "9f1c4d2e-0000-4000-8000-0000000000aa""#);
     let graph = compile_root(&parse(&salted), &registry(), &library)
         .unwrap_or_else(|errors| panic!("salting the copy separates them, got {errors:#?}"));
-    assert_eq!(graph.nodes().iter().filter(|n| n.path().leaf() == "pick").count(), 2);
+    assert_eq!(
+        graph
+            .nodes()
+            .iter()
+            .filter(|n| n.path().leaf() == "pick")
+            .count(),
+        2
+    );
 }
 
 // ------------------------------------------------------------ references
@@ -412,12 +478,19 @@ fn a_reference_must_name_something_the_workflow_declares() {
     let mut library = WorkflowLibrary::new();
     let hash = library.insert(parse(&broken));
 
-    let found = compile_root(&parse(&parent_with(&hash, "", "", "")), &registry(), &library)
-        .expect_err("no input named nope");
+    let found = compile_root(
+        &parse(&parent_with(&hash, "", "", "")),
+        &registry(),
+        &library,
+    )
+    .expect_err("no input named nope");
     assert!(
         found.iter().any(|e| matches!(
             e,
-            LoadError::Binding { source: BindingError::UnknownName { .. }, .. }
+            LoadError::Binding {
+                source: BindingError::UnknownName { .. },
+                ..
+            }
         )),
         "{found:#?}"
     );
@@ -426,17 +499,26 @@ fn a_reference_must_name_something_the_workflow_declares() {
 #[test]
 fn a_reference_left_unbound_is_reported_rather_than_defaulted() {
     // A reference has no default: there is no sensible port to guess.
-    let broken = SCALE_CHILD
-        .replace(r#""TestInput",      "params": { "port": { "value": "in" } }"#, r#""TestInput""#);
+    let broken = SCALE_CHILD.replace(
+        r#""TestInput",      "params": { "port": { "value": "in" } }"#,
+        r#""TestInput""#,
+    );
     let mut library = WorkflowLibrary::new();
     let hash = library.insert(parse(&broken));
 
-    let found = compile_root(&parse(&parent_with(&hash, "", "", "")), &registry(), &library)
-        .expect_err("the input node names nothing");
+    let found = compile_root(
+        &parse(&parent_with(&hash, "", "", "")),
+        &registry(),
+        &library,
+    )
+    .expect_err("the input node names nothing");
     assert!(
         found.iter().any(|e| matches!(
             e,
-            LoadError::Binding { source: BindingError::ReferenceUnbound { .. }, .. }
+            LoadError::Binding {
+                source: BindingError::ReferenceUnbound { .. },
+                ..
+            }
         )),
         "{found:#?}"
     );
@@ -448,12 +530,19 @@ fn a_reference_left_unbound_is_reported_rather_than_defaulted() {
 fn a_reference_to_a_child_nothing_resolves_is_fatal() {
     let fixture = fixture();
     let missing = ContentHash::of(&parse(r#"{"schema_version":1}"#)).unwrap();
-    let found = compile_root(&parse(&parent_with(&missing, "", "", "")), &registry(), &fixture.library)
-        .expect_err("not in the library");
+    let found = compile_root(
+        &parse(&parent_with(&missing, "", "", "")),
+        &registry(),
+        &fixture.library,
+    )
+    .expect_err("not in the library");
 
     assert_eq!(found.len(), 1, "{found:#?}");
     assert!(found[0].is_fatal());
-    assert!(matches!(found[0], LoadError::SubgraphNotFound { .. }), "{found:#?}");
+    assert!(
+        matches!(found[0], LoadError::SubgraphNotFound { .. }),
+        "{found:#?}"
+    );
 }
 
 #[test]
@@ -525,7 +614,9 @@ fn a_workflow_may_not_embed_itself_transitively() {
     let found = compile_root(&parse(&root), &registry(), &looped_library);
     // Either the cycle is detected, or a link resolves to nothing -- both are
     // fatal and both stop the recursion. What must not happen is a hang.
-    let Err(found) = found else { panic!("a self-embedding chain cannot load") };
+    let Err(found) = found else {
+        panic!("a self-embedding chain cannot load")
+    };
     assert_eq!(found.len(), 1, "{found:#?}");
     assert!(found[0].is_fatal(), "{found:#?}");
 }
@@ -544,9 +635,16 @@ fn a_child_edited_out_from_under_its_parent_is_a_load_error() {
     let edited = parse(&SCALE_CHILD.replace(r#""default": 1.0"#, r#""default": 2.0"#));
     let stale = ContentHash::of(&parse(SCALE_CHILD)).unwrap();
 
-    let found = compile_root(&parse(&parent_with(&stale, "", "", "")), &registry(), &Swapped(edited))
-        .expect_err("the child no longer hashes to what is pinned");
-    assert!(matches!(found[0], LoadError::SubgraphHashMismatch { .. }), "{found:#?}");
+    let found = compile_root(
+        &parse(&parent_with(&stale, "", "", "")),
+        &registry(),
+        &Swapped(edited),
+    )
+    .expect_err("the child no longer hashes to what is pinned");
+    assert!(
+        matches!(found[0], LoadError::SubgraphHashMismatch { .. }),
+        "{found:#?}"
+    );
 }
 
 // ------------------------------------------------------------ constraints
@@ -563,10 +661,16 @@ fn a_child_may_not_widen_the_constraints_it_inherits() {
     let mut library = WorkflowLibrary::new();
     let hash = library.insert(parse(&greedy));
 
-    let found = compile_root(&parse(&parent_with(&hash, "", "", "")), &registry(), &library)
-        .expect_err("the child wants more lookahead than the root declares");
+    let found = compile_root(
+        &parse(&parent_with(&hash, "", "", "")),
+        &registry(),
+        &library,
+    )
+    .expect_err("the child wants more lookahead than the root declares");
     assert!(
-        found.iter().any(|e| matches!(e, LoadError::ConstraintWidened { .. })),
+        found
+            .iter()
+            .any(|e| matches!(e, LoadError::ConstraintWidened { .. })),
         "{found:#?}"
     );
 }
@@ -580,8 +684,12 @@ fn a_child_restating_the_constraints_it_inherits_is_fine() {
     let mut library = WorkflowLibrary::new();
     let hash = library.insert(parse(&restated));
 
-    compile_root(&parse(&parent_with(&hash, "", "", "")), &registry(), &library)
-        .unwrap_or_else(|errors| panic!("restating is not widening, got {errors:#?}"));
+    compile_root(
+        &parse(&parent_with(&hash, "", "", "")),
+        &registry(),
+        &library,
+    )
+    .unwrap_or_else(|errors| panic!("restating is not widening, got {errors:#?}"));
 }
 
 // ------------------------------------------------------------- diagnostics
@@ -603,17 +711,25 @@ fn an_unwired_subgraph_port_names_the_collapsed_node() {
         .filter(|e| matches!(e, LoadError::PortNotConnected { .. }))
         .collect();
     assert_eq!(unconnected.len(), 1, "one fault, one message: {found:#?}");
-    assert!(unconnected[0].to_string().contains("loop_a"), "{}", unconnected[0]);
+    assert!(
+        unconnected[0].to_string().contains("loop_a"),
+        "{}",
+        unconnected[0]
+    );
 }
 
 #[test]
 fn naming_a_port_the_collapsed_node_does_not_expose_is_rejected() {
     let fixture = fixture();
-    let source = parent_with(&fixture.child, "", "", "")
-        .replace(r#""node": "loop_a", "port": "in""#, r#""node": "loop_a", "port": "gain_x""#);
+    let source = parent_with(&fixture.child, "", "", "").replace(
+        r#""node": "loop_a", "port": "in""#,
+        r#""node": "loop_a", "port": "gain_x""#,
+    );
     let found = fixture.errors(&source);
     assert!(
-        found.iter().any(|e| matches!(e, LoadError::UnknownSubgraphPort { .. })),
+        found
+            .iter()
+            .any(|e| matches!(e, LoadError::UnknownSubgraphPort { .. })),
         "{found:#?}"
     );
 }
@@ -623,7 +739,12 @@ fn a_workflow_with_a_child_still_loads_when_only_the_child_is_faulty() {
     // Non-fatal is non-fatal wherever it happens: the graph is fully built and
     // inspectable, it just will not run.
     let fixture = fixture();
-    let source = parent_with(&fixture.child, r#", "params": { "gain": { "value": 9.0 } }"#, "", "");
+    let source = parent_with(
+        &fixture.child,
+        r#", "params": { "gain": { "value": 9.0 } }"#,
+        "",
+        "",
+    );
     let loaded = load_root(&parse(&source), &registry(), &fixture.library).expect("nothing fatal");
 
     assert!(!loaded.is_runnable());

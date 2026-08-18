@@ -36,10 +36,14 @@ fn workflow_with(params: &str) -> String {
 
 #[test]
 fn a_binding_may_be_written_as_text() {
-    let workflow = parse(&workflow_with(r#"{ "on_empty": { "value": "keep_top_1" } }"#));
+    let workflow = parse(&workflow_with(
+        r#"{ "on_empty": { "value": "keep_top_1" } }"#,
+    ));
     assert_eq!(
         binding_of(&workflow, "gate", "on_empty"),
-        Binding::Literal { value: LiteralValue::Text("keep_top_1".to_string()) }
+        Binding::Literal {
+            value: LiteralValue::Text("keep_top_1".to_string())
+        }
     );
 }
 
@@ -52,15 +56,21 @@ fn numbers_and_booleans_still_read_as_themselves() {
     ));
     assert_eq!(
         binding_of(&workflow, "gate", "k"),
-        Binding::Literal { value: LiteralValue::Int(40) }
+        Binding::Literal {
+            value: LiteralValue::Int(40)
+        }
     );
     assert_eq!(
         binding_of(&workflow, "gate", "alpha"),
-        Binding::Literal { value: LiteralValue::Float(0.5) }
+        Binding::Literal {
+            value: LiteralValue::Float(0.5)
+        }
     );
     assert_eq!(
         binding_of(&workflow, "gate", "keep"),
-        Binding::Literal { value: LiteralValue::Bool(true) }
+        Binding::Literal {
+            value: LiteralValue::Bool(true)
+        }
     );
 }
 
@@ -69,7 +79,9 @@ fn an_argument_reference_is_still_distinguishable_from_a_literal() {
     let workflow = parse(&workflow_with(r#"{ "alpha": { "$arg": "plausibility" } }"#));
     assert_eq!(
         binding_of(&workflow, "gate", "alpha"),
-        Binding::Argument { arg: "plausibility".to_string() }
+        Binding::Argument {
+            arg: "plausibility".to_string()
+        }
     );
 }
 
@@ -80,7 +92,10 @@ fn a_literal_reads_as_a_number_only_when_it_is_one() {
     assert_eq!(LiteralValue::Bool(false).as_f64(), Some(0.0));
     assert_eq!(LiteralValue::Text("error".to_string()).as_f64(), None);
 
-    assert_eq!(LiteralValue::Text("error".to_string()).as_text(), Some("error"));
+    assert_eq!(
+        LiteralValue::Text("error".to_string()).as_text(),
+        Some("error")
+    );
     assert_eq!(LiteralValue::Int(3).as_text(), None);
 }
 
@@ -113,10 +128,16 @@ fn a_text_binding_round_trips_and_changes_the_content_hash() {
     // only in it are different artifacts -- D15's argument again.
     let ignore = parse(&workflow_with(r#"{ "on_empty": { "value": "ignore" } }"#));
     let error = parse(&workflow_with(r#"{ "on_empty": { "value": "error" } }"#));
-    assert_ne!(ContentHash::of(&ignore).unwrap(), ContentHash::of(&error).unwrap());
+    assert_ne!(
+        ContentHash::of(&ignore).unwrap(),
+        ContentHash::of(&error).unwrap()
+    );
 
     let written = serde_json::to_string(&ignore).expect("serializes");
-    assert_eq!(ContentHash::of(&parse(&written)).unwrap(), ContentHash::of(&ignore).unwrap());
+    assert_eq!(
+        ContentHash::of(&parse(&written)).unwrap(),
+        ContentHash::of(&ignore).unwrap()
+    );
 }
 
 #[test]

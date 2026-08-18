@@ -33,7 +33,11 @@ fn candidate_layout_matches_llama_token_data() {
 fn signal_is_small_and_copy() {
     // Handles, not buffers. A signal is passed around constantly; the payloads
     // it names are up to 1.5MB.
-    assert!(size_of::<Signal>() <= 16, "Signal grew to {} bytes", size_of::<Signal>());
+    assert!(
+        size_of::<Signal>() <= 16,
+        "Signal grew to {} bytes",
+        size_of::<Signal>()
+    );
     fn assert_copy<T: Copy>() {}
     assert_copy::<Signal>();
 }
@@ -83,7 +87,9 @@ fn releasing_a_buffer_returns_its_allocation_for_reuse() {
     let mut pool = pool();
 
     let first = pool.alloc_dist();
-    pool.dist_mut(first).entries.extend((0..1000).map(|i| candidate(i, i as f32)));
+    pool.dist_mut(first)
+        .entries
+        .extend((0..1000).map(|i| candidate(i, i as f32)));
     let capacity = pool.dist(first).entries.capacity();
     assert!(capacity >= 1000);
     pool.release(Signal::Dist(first));
@@ -94,7 +100,10 @@ fn releasing_a_buffer_returns_its_allocation_for_reuse() {
         capacity,
         "the allocation should be recycled, not freed -- that is the point of pooling"
     );
-    assert!(pool.dist(second).entries.is_empty(), "but contents must be cleared");
+    assert!(
+        pool.dist(second).entries.is_empty(),
+        "but contents must be cleared"
+    );
 }
 
 /// A recycled buffer inheriting `sorted` or `normalized` would let the executor
@@ -131,7 +140,11 @@ fn live_buffer_count_tracks_allocation_and_release() {
     for signal in [dist, field, mask, seq] {
         pool.release(signal);
     }
-    assert_eq!(pool.live_buffers(), 0, "the schedule must drive this to zero each evaluation");
+    assert_eq!(
+        pool.live_buffers(),
+        0,
+        "the schedule must drive this to zero each evaluation"
+    );
 }
 
 #[test]
@@ -179,7 +192,10 @@ fn a_recycled_field_is_refilled_not_left_stale() {
     let second = pool.alloc_field(0.0);
     let field = pool.field(second);
     assert_eq!(field.len(), N_VOCAB);
-    assert!(field.iter().all(|v| *v == 0.0), "stale values must not survive recycling");
+    assert!(
+        field.iter().all(|v| *v == 0.0),
+        "stale values must not survive recycling"
+    );
 }
 
 #[test]

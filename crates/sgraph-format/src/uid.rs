@@ -75,18 +75,27 @@ impl FromStr for Uid {
 
     fn from_str(text: &str) -> Result<Self, Self::Err> {
         if text.len() != UID_LEN {
-            return Err(UidError::BadLength { got: text.len(), text: text.to_string() });
+            return Err(UidError::BadLength {
+                got: text.len(),
+                text: text.to_string(),
+            });
         }
         for position in HYPHEN_POSITIONS {
             if text.as_bytes()[position] != b'-' {
-                return Err(UidError::MisplacedHyphen { text: text.to_string(), position });
+                return Err(UidError::MisplacedHyphen {
+                    text: text.to_string(),
+                    position,
+                });
             }
         }
         let bad = text
             .char_indices()
             .find(|(index, ch)| !HYPHEN_POSITIONS.contains(index) && !ch.is_ascii_hexdigit());
         if let Some((_, ch)) = bad {
-            return Err(UidError::NotHex { text: text.to_string(), ch });
+            return Err(UidError::NotHex {
+                text: text.to_string(),
+                ch,
+            });
         }
         Ok(Self(text.to_ascii_lowercase()))
     }

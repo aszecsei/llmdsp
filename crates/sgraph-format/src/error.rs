@@ -22,7 +22,11 @@ pub enum ExprError {
     UnexpectedEnd { expected: &'static str },
 
     #[error("expected {expected} at {span}, found {found:?}")]
-    Expected { expected: &'static str, span: Span, found: String },
+    Expected {
+        expected: &'static str,
+        span: Span,
+        found: String,
+    },
 
     #[error("trailing input at {span}: {rest:?}")]
     TrailingInput { span: Span, rest: String },
@@ -33,7 +37,9 @@ pub enum ExprError {
     /// Section 4.5's grammar is closed by design (D2). Naming the rejected
     /// construct matters more than usual here, because the natural reaction to
     /// "syntax error" is to assume the feature exists and the syntax is wrong.
-    #[error("{construct} is not part of the expression grammar (see D2); use a Schmitt Trigger and a Crossfade in the graph instead")]
+    #[error(
+        "{construct} is not part of the expression grammar (see D2); use a Schmitt Trigger and a Crossfade in the graph instead"
+    )]
     UnsupportedConstruct { construct: &'static str },
 
     #[error("unknown argument {name:?} referenced in expression")]

@@ -20,17 +20,28 @@ pub enum ArgError {
     #[error("unknown argument {name:?}; this workflow declares: {declared}")]
     Unknown { name: String, declared: String },
 
-    #[error("argument {name:?} is derived and is computed from other arguments, so it cannot be supplied")]
+    #[error(
+        "argument {name:?} is derived and is computed from other arguments, so it cannot be supplied"
+    )]
     SuppliedDerived { name: String },
 
     #[error("argument {name:?} has no default and was not supplied")]
     Missing { name: String },
 
     #[error("argument {name:?} = {value} is outside its declared range [{min}, {max}]")]
-    OutOfRange { name: String, value: f64, min: f64, max: f64 },
+    OutOfRange {
+        name: String,
+        value: f64,
+        min: f64,
+        max: f64,
+    },
 
     #[error("argument {name:?} is declared {expected:?} but got a non-integral value {value}")]
-    NotAnInteger { name: String, expected: ArgType, value: f64 },
+    NotAnInteger {
+        name: String,
+        expected: ArgType,
+        value: f64,
+    },
 
     #[error("argument {name:?} is declared bool but got {value}, which is neither 0 nor 1")]
     NotABool { name: String, value: f64 },
@@ -48,7 +59,9 @@ pub enum ArgError {
     #[error("derived arguments form a cycle: {}", .cycle.join(" -> "))]
     Cycle { cycle: Vec<String> },
 
-    #[error("argument {name:?} declares both a default and a derived expression; a derived argument is computed, so a default would be silently ignored")]
+    #[error(
+        "argument {name:?} declares both a default and a derived expression; a derived argument is computed, so a default would be silently ignored"
+    )]
     DerivedWithDefault { name: String },
 }
 
@@ -72,7 +85,9 @@ pub fn resolve(
 
     for decl in decls {
         if decl.derived.is_some() && decl.default.is_some() {
-            return Err(ArgError::DerivedWithDefault { name: decl.name.clone() });
+            return Err(ArgError::DerivedWithDefault {
+                name: decl.name.clone(),
+            });
         }
     }
 
@@ -103,7 +118,9 @@ pub fn resolve(
         let value = supplied
             .get(&decl.name)
             .or(decl.default.as_ref())
-            .ok_or_else(|| ArgError::Missing { name: decl.name.clone() })?
+            .ok_or_else(|| ArgError::Missing {
+                name: decl.name.clone(),
+            })?
             .as_f64();
 
         check_type(decl, value)?;
@@ -113,13 +130,19 @@ pub fn resolve(
 
     for name in derivation_order(decls, &by_name)? {
         let decl = by_name[name.as_str()];
-        let expr = decl.derived.as_ref().expect("only derived arguments are ordered");
+        let expr = decl
+            .derived
+            .as_ref()
+            .expect("only derived arguments are ordered");
 
         let scope: HashMap<String, f64> = resolved.clone().into_iter().collect();
         let value = expr
             .ast()
             .eval(&scope)
-            .map_err(|source| ArgError::DerivedEval { name: decl.name.clone(), source })?;
+            .map_err(|source| ArgError::DerivedEval {
+                name: decl.name.clone(),
+                source,
+            })?;
 
         check_type(decl, value)?;
         check_range(&decl.name, value, decl.range.as_ref())?;
@@ -144,13 +167,16 @@ fn check_range(name: &str, value: f64, range: Option<&Range>) -> Result<(), ArgE
 fn check_type(decl: &ArgumentDecl, value: f64) -> Result<(), ArgError> {
     match decl.ty {
         ArgType::Float => Ok(()),
-        ArgType::Int if value.fract() != 0.0 => {
-            Err(ArgError::NotAnInteger { name: decl.name.clone(), expected: ArgType::Int, value })
-        }
+        ArgType::Int if value.fract() != 0.0 => Err(ArgError::NotAnInteger {
+            name: decl.name.clone(),
+            expected: ArgType::Int,
+            value,
+        }),
         ArgType::Int => Ok(()),
-        ArgType::Bool if value != 0.0 && value != 1.0 => {
-            Err(ArgError::NotABool { name: decl.name.clone(), value })
-        }
+        ArgType::Bool if value != 0.0 && value != 1.0 => Err(ArgError::NotABool {
+            name: decl.name.clone(),
+            value,
+        }),
         ArgType::Bool => Ok(()),
     }
 }
@@ -217,8 +243,11 @@ fn derivation_order(
         Ok(())
     }
 
-    let derived: HashSet<&str> =
-        decls.iter().filter(|d| d.derived.is_some()).map(|d| d.name.as_str()).collect();
+    let derived: HashSet<&str> = decls
+        .iter()
+        .filter(|d| d.derived.is_some())
+        .map(|d| d.name.as_str())
+        .collect();
 
     for decl in decls.iter().filter(|d| d.derived.is_some()) {
         let (canonical, _) = by_name.get_key_value(decl.name.as_str()).expect("declared");

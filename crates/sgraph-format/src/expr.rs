@@ -69,7 +69,11 @@ pub enum Expr {
     Literal(f64),
     Arg(String),
     Neg(Box<Expr>),
-    Binary { op: BinOp, lhs: Box<Expr>, rhs: Box<Expr> },
+    Binary {
+        op: BinOp,
+        lhs: Box<Expr>,
+        rhs: Box<Expr>,
+    },
     Min(Box<Expr>, Box<Expr>),
     Max(Box<Expr>, Box<Expr>),
 }
@@ -77,7 +81,10 @@ pub enum Expr {
 impl Expr {
     pub fn parse(source: &str) -> ExprResult<Self> {
         let tokens = lex(source)?;
-        let mut parser = Parser { tokens: &tokens, pos: 0 };
+        let mut parser = Parser {
+            tokens: &tokens,
+            pos: 0,
+        };
         let expr = parser.parse_expr()?;
         if let Some(tok) = parser.peek() {
             return Err(ExprError::TrailingInput {
@@ -205,14 +212,38 @@ fn lex(source: &str) -> ExprResult<Vec<Token>> {
         }
 
         match ch {
-            '+' => out.push(Token { tok: Tok::Op(BinOp::Add), span }),
-            '-' => out.push(Token { tok: Tok::Op(BinOp::Sub), span }),
-            '*' => out.push(Token { tok: Tok::Op(BinOp::Mul), span }),
-            '/' => out.push(Token { tok: Tok::Op(BinOp::Div), span }),
-            '%' => out.push(Token { tok: Tok::Op(BinOp::Rem), span }),
-            '(' => out.push(Token { tok: Tok::LParen, span }),
-            ')' => out.push(Token { tok: Tok::RParen, span }),
-            ',' => out.push(Token { tok: Tok::Comma, span }),
+            '+' => out.push(Token {
+                tok: Tok::Op(BinOp::Add),
+                span,
+            }),
+            '-' => out.push(Token {
+                tok: Tok::Op(BinOp::Sub),
+                span,
+            }),
+            '*' => out.push(Token {
+                tok: Tok::Op(BinOp::Mul),
+                span,
+            }),
+            '/' => out.push(Token {
+                tok: Tok::Op(BinOp::Div),
+                span,
+            }),
+            '%' => out.push(Token {
+                tok: Tok::Op(BinOp::Rem),
+                span,
+            }),
+            '(' => out.push(Token {
+                tok: Tok::LParen,
+                span,
+            }),
+            ')' => out.push(Token {
+                tok: Tok::RParen,
+                span,
+            }),
+            ',' => out.push(Token {
+                tok: Tok::Comma,
+                span,
+            }),
             c if c.is_ascii_digit() || c == '.' => {
                 let start = i;
                 while i < chars.len() && (chars[i].is_ascii_digit() || chars[i] == '.') {
@@ -234,10 +265,14 @@ fn lex(source: &str) -> ExprResult<Vec<Token>> {
                     }
                 }
                 let text: String = chars[start..i].iter().collect();
-                let value = text
-                    .parse::<f64>()
-                    .map_err(|_| ExprError::BadNumber { text: text.clone(), span })?;
-                out.push(Token { tok: Tok::Number(finite(value)?), span });
+                let value = text.parse::<f64>().map_err(|_| ExprError::BadNumber {
+                    text: text.clone(),
+                    span,
+                })?;
+                out.push(Token {
+                    tok: Tok::Number(finite(value)?),
+                    span,
+                });
                 continue;
             }
             c if c.is_alphabetic() || c == '_' => {
@@ -245,7 +280,10 @@ fn lex(source: &str) -> ExprResult<Vec<Token>> {
                 while i < chars.len() && (chars[i].is_alphanumeric() || chars[i] == '_') {
                     i += 1;
                 }
-                out.push(Token { tok: Tok::Ident(chars[start..i].iter().collect()), span });
+                out.push(Token {
+                    tok: Tok::Ident(chars[start..i].iter().collect()),
+                    span,
+                });
                 continue;
             }
             other => return Err(ExprError::UnexpectedChar { ch: other, span }),
@@ -279,37 +317,59 @@ impl<'a> Parser<'a> {
     fn expect(&mut self, want: &Tok, expected: &'static str) -> ExprResult<()> {
         match self.bump() {
             Some(tok) if &tok.tok == want => Ok(()),
-            Some(tok) => Err(ExprError::Expected { expected, span: tok.span, found: tok.describe() }),
+            Some(tok) => Err(ExprError::Expected {
+                expected,
+                span: tok.span,
+                found: tok.describe(),
+            }),
             None => Err(ExprError::UnexpectedEnd { expected }),
         }
     }
 
     fn parse_expr(&mut self) -> ExprResult<Expr> {
         let mut lhs = self.parse_term()?;
-        while let Some(Token { tok: Tok::Op(op @ (BinOp::Add | BinOp::Sub)), .. }) = self.peek() {
+        while let Some(Token {
+            tok: Tok::Op(op @ (BinOp::Add | BinOp::Sub)),
+            ..
+        }) = self.peek()
+        {
             let op = *op;
             self.pos += 1;
             let rhs = self.parse_term()?;
-            lhs = Expr::Binary { op, lhs: Box::new(lhs), rhs: Box::new(rhs) };
+            lhs = Expr::Binary {
+                op,
+                lhs: Box::new(lhs),
+                rhs: Box::new(rhs),
+            };
         }
         Ok(lhs)
     }
 
     fn parse_term(&mut self) -> ExprResult<Expr> {
         let mut lhs = self.parse_factor()?;
-        while let Some(Token { tok: Tok::Op(op @ (BinOp::Mul | BinOp::Div | BinOp::Rem)), .. }) =
-            self.peek()
+        while let Some(Token {
+            tok: Tok::Op(op @ (BinOp::Mul | BinOp::Div | BinOp::Rem)),
+            ..
+        }) = self.peek()
         {
             let op = *op;
             self.pos += 1;
             let rhs = self.parse_factor()?;
-            lhs = Expr::Binary { op, lhs: Box::new(lhs), rhs: Box::new(rhs) };
+            lhs = Expr::Binary {
+                op,
+                lhs: Box::new(lhs),
+                rhs: Box::new(rhs),
+            };
         }
         Ok(lhs)
     }
 
     fn parse_factor(&mut self) -> ExprResult<Expr> {
-        if let Some(Token { tok: Tok::Op(BinOp::Sub), .. }) = self.peek() {
+        if let Some(Token {
+            tok: Tok::Op(BinOp::Sub),
+            ..
+        }) = self.peek()
+        {
             self.pos += 1;
             return Ok(Expr::Neg(Box::new(self.parse_factor()?)));
         }
@@ -345,7 +405,13 @@ impl<'a> Parser<'a> {
             }
             Tok::Ident(name) => {
                 // A bare identifier followed by an open paren is a call attempt.
-                if matches!(self.peek(), Some(Token { tok: Tok::LParen, .. })) {
+                if matches!(
+                    self.peek(),
+                    Some(Token {
+                        tok: Tok::LParen,
+                        ..
+                    })
+                ) {
                     return Err(ExprError::UnsupportedConstruct {
                         construct: "a user-defined function call",
                     });

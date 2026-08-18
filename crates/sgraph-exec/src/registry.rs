@@ -26,7 +26,10 @@ pub enum BuildError {
     UnknownNodeType { type_name: String, known: String },
 
     #[error("node type {node_type} rejected its configuration: {reason}")]
-    Rejected { node_type: &'static str, reason: String },
+    Rejected {
+        node_type: &'static str,
+        reason: String,
+    },
 }
 
 /// The structural configuration one node instance is built from.
@@ -65,9 +68,12 @@ impl<'a> NodeConfig<'a> {
     /// declaration. An unknown variant fails here rather than at the first
     /// evaluation.
     pub fn set_choice(&mut self, param: &str, variant: &str) -> Result<(), BindingError> {
-        let spec = self.declaration.param(param).ok_or_else(|| BindingError::UnknownParam {
-            available: self.declaration.param_names(),
-        })?;
+        let spec = self
+            .declaration
+            .param(param)
+            .ok_or_else(|| BindingError::UnknownParam {
+                available: self.declaration.param_names(),
+            })?;
 
         match spec.narrow(&sgraph_format::LiteralValue::Text(variant.to_string()))? {
             NarrowedLiteral::Variant(declared) => {
@@ -75,7 +81,9 @@ impl<'a> NodeConfig<'a> {
                 Ok(())
             }
             NarrowedLiteral::Number(_) | NarrowedLiteral::Reference(..) => {
-                Err(BindingError::NotANumber { text: variant.to_string() })
+                Err(BindingError::NotANumber {
+                    text: variant.to_string(),
+                })
             }
         }
     }
@@ -101,13 +109,16 @@ impl<'a> NodeConfig<'a> {
     /// reference through.
     #[track_caller]
     pub fn reference(&self, param: &str) -> &str {
-        self.references.get(param).map(String::as_str).unwrap_or_else(|| {
-            panic!(
-                "node type {} parameter {param:?} names a declared input, output, or argument, \
+        self.references
+            .get(param)
+            .map(String::as_str)
+            .unwrap_or_else(|| {
+                panic!(
+                    "node type {} parameter {param:?} names a declared input, output, or argument, \
                  but nothing bound it and a reference has no default",
-                self.declaration.type_name
-            )
-        })
+                    self.declaration.type_name
+                )
+            })
     }
 
     /// The variant a choice parameter resolved to, as the typed enum its

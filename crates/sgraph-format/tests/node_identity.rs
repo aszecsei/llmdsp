@@ -9,8 +9,7 @@
 use sgraph_format::{ContentHash, Identity, NodeBody, Uid, UidError, Workflow};
 
 const SAMPLE_UID: &str = "9f1c4d2e-0000-4000-8000-000000000001";
-const CHILD_HASH: &str =
-    "sha256:0000000000000000000000000000000000000000000000000000000000000000";
+const CHILD_HASH: &str = "sha256:0000000000000000000000000000000000000000000000000000000000000000";
 
 fn parse(source: &str) -> Workflow {
     serde_json::from_str(source).expect("workflow should parse")
@@ -44,7 +43,10 @@ fn a_uid_is_stored_canonically_lowercase() {
 
 #[test]
 fn a_malformed_uid_is_rejected_with_what_was_wrong() {
-    assert!(matches!("too-short".parse::<Uid>(), Err(UidError::BadLength { .. })));
+    assert!(matches!(
+        "too-short".parse::<Uid>(),
+        Err(UidError::BadLength { .. })
+    ));
     assert!(matches!(
         "9f1c4d2e00000-4000-8000-000000000001".parse::<Uid>(),
         Err(UidError::MisplacedHyphen { .. })
@@ -83,7 +85,10 @@ fn a_uid_and_an_id_encode_into_different_identity_spaces() {
     // A node id is arbitrary text and can be written to look exactly like a
     // uid; the encoding tag is what stops the two colliding.
     let uid: Uid = SAMPLE_UID.parse().expect("valid");
-    assert_ne!(Identity::Minted(&uid).encode(), Identity::Named(SAMPLE_UID).encode());
+    assert_ne!(
+        Identity::Minted(&uid).encode(),
+        Identity::Named(SAMPLE_UID).encode()
+    );
 }
 
 #[test]
@@ -99,20 +104,37 @@ fn only_a_subgraph_reference_can_carry_a_stream_salt() {
     // A plain node has no place to put one, which is the point of keeping the
     // field inside the Subgraph variant.
     let plain = parse(&workflow_with(r#"{ "id": "temp", "type": "Temperature" }"#));
-    assert_eq!(plain.find_node("temp").expect("declared").stream_salt(), None);
+    assert_eq!(
+        plain.find_node("temp").expect("declared").stream_salt(),
+        None
+    );
 }
 
 #[test]
 fn an_unsalted_subgraph_reference_is_the_common_case_and_round_trips_clean() {
     // Absent is the identity element for stream derivation, so it must survive
     // a serialize/parse cycle as absent rather than as an explicit null.
-    let source = workflow_with(&format!(r#"{{ "id": "loop_a", "subgraph": "{CHILD_HASH}" }}"#));
+    let source = workflow_with(&format!(
+        r#"{{ "id": "loop_a", "subgraph": "{CHILD_HASH}" }}"#
+    ));
     let workflow = parse(&source);
-    assert_eq!(workflow.find_node("loop_a").expect("declared").stream_salt(), None);
+    assert_eq!(
+        workflow
+            .find_node("loop_a")
+            .expect("declared")
+            .stream_salt(),
+        None
+    );
 
     let written = serde_json::to_string(&workflow).expect("serializes");
-    assert!(!written.contains("stream_salt"), "an absent salt should not be written: {written}");
-    assert_eq!(ContentHash::of(&parse(&written)).unwrap(), ContentHash::of(&workflow).unwrap());
+    assert!(
+        !written.contains("stream_salt"),
+        "an absent salt should not be written: {written}"
+    );
+    assert_eq!(
+        ContentHash::of(&parse(&written)).unwrap(),
+        ContentHash::of(&workflow).unwrap()
+    );
 }
 
 // ------------------------------------------------------------ hash coverage
@@ -144,7 +166,9 @@ fn changing_a_uid_changes_the_content_hash() {
 fn salting_a_subgraph_instance_changes_the_content_hash() {
     // Duplicating an instance and salting the copy produces a genuinely
     // different generator, so it must not share the original's hash.
-    let unsalted = hash(&workflow_with(&format!(r#"{{ "id": "loop_a", "subgraph": "{CHILD_HASH}" }}"#)));
+    let unsalted = hash(&workflow_with(&format!(
+        r#"{{ "id": "loop_a", "subgraph": "{CHILD_HASH}" }}"#
+    )));
     let salted = hash(&workflow_with(&format!(
         r#"{{ "id": "loop_a", "subgraph": "{CHILD_HASH}", "stream_salt": "{SAMPLE_UID}" }}"#
     )));

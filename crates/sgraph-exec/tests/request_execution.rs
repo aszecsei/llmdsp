@@ -35,7 +35,11 @@ fn args(workflow: &Workflow, supplied: &[(&str, f64)]) -> ResolvedArgs {
 }
 
 fn index_of(graph: &CompiledGraph, path: &str) -> usize {
-    graph.nodes().iter().position(|node| node.path().as_str() == path).expect("declared")
+    graph
+        .nodes()
+        .iter()
+        .position(|node| node.path().as_str() == path)
+        .expect("declared")
 }
 
 /// `logits -> scale -> pick -> out`, with `scale.factor` bound as named.
@@ -69,11 +73,16 @@ fn chain(binding: &str) -> String {
 #[test]
 fn a_literal_bound_parameter_resolves_to_what_the_workflow_wrote() {
     let (graph, workflow) = compile(&chain(r#", "params": { "factor": { "value": 2.5 } }"#));
-    let params = graph.resolve_params(&args(&workflow, &[])).expect("resolves");
+    let params = graph
+        .resolve_params(&args(&workflow, &[]))
+        .expect("resolves");
 
     assert_eq!(
         params.values(index_of(&graph, "scale")),
-        [ParamValue { name: "factor", value: 2.5 }]
+        [ParamValue {
+            name: "factor",
+            value: 2.5
+        }]
     );
 }
 
@@ -81,19 +90,31 @@ fn a_literal_bound_parameter_resolves_to_what_the_workflow_wrote() {
 fn an_argument_bound_parameter_resolves_to_what_the_request_supplied() {
     // Once, at the request boundary -- not per token. Section 4.5 says argument
     // resolution happens there and never mid-generation.
-    let (graph, workflow) = compile(&chain(r#", "params": { "factor": { "$arg": "strength" } }"#));
+    let (graph, workflow) = compile(&chain(
+        r#", "params": { "factor": { "$arg": "strength" } }"#,
+    ));
 
-    let params = graph.resolve_params(&args(&workflow, &[("strength", 3.0)])).expect("resolves");
+    let params = graph
+        .resolve_params(&args(&workflow, &[("strength", 3.0)]))
+        .expect("resolves");
     assert_eq!(params.values(index_of(&graph, "scale"))[0].value, 3.0);
 
-    let params = graph.resolve_params(&args(&workflow, &[])).expect("resolves");
-    assert_eq!(params.values(index_of(&graph, "scale"))[0].value, 0.5, "the declared default");
+    let params = graph
+        .resolve_params(&args(&workflow, &[]))
+        .expect("resolves");
+    assert_eq!(
+        params.values(index_of(&graph, "scale"))[0].value,
+        0.5,
+        "the declared default"
+    );
 }
 
 #[test]
 fn an_unbound_parameter_resolves_to_its_declared_default() {
     let (graph, workflow) = compile(&chain(""));
-    let params = graph.resolve_params(&args(&workflow, &[])).expect("resolves");
+    let params = graph
+        .resolve_params(&args(&workflow, &[]))
+        .expect("resolves");
     assert_eq!(params.values(index_of(&graph, "scale"))[0].value, 1.0);
 }
 
@@ -104,7 +125,9 @@ fn an_argument_with_no_declared_range_is_checked_when_it_is_read() {
     // trusted.
     let (graph, workflow) = compile(&chain(r#", "params": { "factor": { "$arg": "loose" } }"#));
 
-    graph.resolve_params(&args(&workflow, &[("loose", 4.0)])).expect("inside the parameter range");
+    graph
+        .resolve_params(&args(&workflow, &[("loose", 4.0)]))
+        .expect("inside the parameter range");
     let rejected = graph
         .resolve_params(&args(&workflow, &[("loose", 99.0)]))
         .expect_err("outside the parameter's 0-8");
@@ -142,14 +165,24 @@ fn outputs_with(graph: &CompiledGraph, knob: f32) -> Vec<Vec<Signal>> {
 #[test]
 fn a_signal_driven_parameter_is_read_from_the_graph_each_evaluation() {
     let (graph, workflow) = compile(DRIVEN);
-    let mut params = graph.resolve_params(&args(&workflow, &[])).expect("resolves");
+    let mut params = graph
+        .resolve_params(&args(&workflow, &[]))
+        .expect("resolves");
     let scale = index_of(&graph, "scale");
 
-    params.refresh(&graph, scale, &outputs_with(&graph, 3.0)).expect("in range");
+    params
+        .refresh(&graph, scale, &outputs_with(&graph, 3.0))
+        .expect("in range");
     assert_eq!(params.values(scale)[0].value, 3.0);
 
-    params.refresh(&graph, scale, &outputs_with(&graph, 0.5)).expect("in range");
-    assert_eq!(params.values(scale)[0].value, 0.5, "the value must not stick");
+    params
+        .refresh(&graph, scale, &outputs_with(&graph, 0.5))
+        .expect("in range");
+    assert_eq!(
+        params.values(scale)[0].value,
+        0.5,
+        "the value must not stick"
+    );
 }
 
 #[test]
@@ -157,10 +190,14 @@ fn a_signal_outranks_the_literal_written_beside_it() {
     // Section 4.5's precedence, observed at the value rather than the plan: the
     // workflow says 2.0 and the edge says 3.0.
     let (graph, workflow) = compile(DRIVEN);
-    let mut params = graph.resolve_params(&args(&workflow, &[])).expect("resolves");
+    let mut params = graph
+        .resolve_params(&args(&workflow, &[]))
+        .expect("resolves");
     let scale = index_of(&graph, "scale");
 
-    params.refresh(&graph, scale, &outputs_with(&graph, 3.0)).expect("in range");
+    params
+        .refresh(&graph, scale, &outputs_with(&graph, 3.0))
+        .expect("in range");
     assert_eq!(params.values(scale)[0].value, 3.0);
 }
 
@@ -170,7 +207,9 @@ fn a_signal_delivering_an_out_of_range_value_is_an_error_at_that_evaluation() {
     // prevent. The failure names the node so a graph of any size can be
     // debugged from the message.
     let (graph, workflow) = compile(DRIVEN);
-    let mut params = graph.resolve_params(&args(&workflow, &[])).expect("resolves");
+    let mut params = graph
+        .resolve_params(&args(&workflow, &[]))
+        .expect("resolves");
     let scale = index_of(&graph, "scale");
 
     let error = params
@@ -244,7 +283,10 @@ fn a_buffer_is_released_after_the_last_node_that_reads_it() {
 
     assert_eq!(
         graph.nodes()[scale].releases(),
-        [PortSource { node: logits, port: 0 }],
+        [PortSource {
+            node: logits,
+            port: 0
+        }],
         "logits' dist dies once scale has read it"
     );
 }
@@ -272,7 +314,10 @@ fn an_output_nothing_reads_is_released_by_its_own_producer() {
 
     // Port `b` feeds nothing, so `split` releases it itself.
     assert!(
-        graph.nodes()[split].releases().contains(&PortSource { node: split, port: 1 }),
+        graph.nodes()[split].releases().contains(&PortSource {
+            node: split,
+            port: 1
+        }),
         "{:?}",
         graph.nodes()[split].releases()
     );
@@ -289,9 +334,16 @@ fn every_output_is_released_exactly_once_somewhere() {
         seen.extend_from_slice(node.releases());
     }
 
-    let expected: usize =
-        graph.nodes().iter().map(|node| node.node().ports().outputs().len()).sum();
-    assert_eq!(seen.len(), expected, "one release per output port: {seen:?}");
+    let expected: usize = graph
+        .nodes()
+        .iter()
+        .map(|node| node.node().ports().outputs().len())
+        .sum();
+    assert_eq!(
+        seen.len(),
+        expected,
+        "one release per output port: {seen:?}"
+    );
 
     seen.sort_by_key(|source| (source.node, source.port));
     seen.dedup();
@@ -323,7 +375,10 @@ fn a_parameter_driving_edge_keeps_its_source_alive_too() {
     let scale = index_of(&graph, "scale");
 
     assert!(
-        graph.nodes()[scale].releases().contains(&PortSource { node: knob, port: 0 }),
+        graph.nodes()[scale].releases().contains(&PortSource {
+            node: knob,
+            port: 0
+        }),
         "{:?}",
         graph.nodes()[scale].releases()
     );

@@ -87,7 +87,10 @@ fn a_chain_that_needs_no_order_is_never_sorted() {
 #[test]
 fn a_sort_is_inserted_before_the_node_that_needs_one() {
     let graph = compile(&chain(&[("k", "TestTopK")]));
-    assert_eq!(sorts(&graph), vec![("k".to_string(), SortRequirement::Top(40))]);
+    assert_eq!(
+        sorts(&graph),
+        vec![("k".to_string(), SortRequirement::Top(40))]
+    );
     assert_eq!(graph.cost().sorts, 1);
 }
 
@@ -96,7 +99,10 @@ fn a_source_guarantees_nothing_so_the_first_gate_always_sorts() {
     // A node with no candidate input has nothing to preserve, so a graph cannot
     // start out ordered by accident.
     let graph = compile(&chain(&[("scale", "TestScale"), ("k", "TestTopK")]));
-    assert_eq!(sorts(&graph), vec![("k".to_string(), SortRequirement::Top(40))]);
+    assert_eq!(
+        sorts(&graph),
+        vec![("k".to_string(), SortRequirement::Top(40))]
+    );
 }
 
 // --------------------------------------------------------------- elision
@@ -106,14 +112,20 @@ fn a_second_gate_reuses_the_order_the_first_left_behind() {
     // `TestTopK` preserves order, so by the time the narrower gate runs the set
     // is still ranked and no second sort is needed.
     let graph = compile(&chain(&[("wide", "TestTopP"), ("narrow", "TestTopK")]));
-    assert_eq!(sorts(&graph), vec![("wide".to_string(), SortRequirement::Top(100))]);
+    assert_eq!(
+        sorts(&graph),
+        vec![("wide".to_string(), SortRequirement::Top(100))]
+    );
     assert_eq!(graph.cost().sorts, 1, "one sort, not two");
 }
 
 #[test]
 fn an_order_preserving_node_between_two_gates_does_not_force_a_resort() {
-    let graph =
-        compile(&chain(&[("k", "TestTopK"), ("scale", "TestScale"), ("p", "TestTopP")]));
+    let graph = compile(&chain(&[
+        ("k", "TestTopK"),
+        ("scale", "TestScale"),
+        ("p", "TestTopP"),
+    ]));
     assert_eq!(graph.cost().sorts, 1, "{:?}", sorts(&graph));
 }
 
@@ -122,8 +134,11 @@ fn a_node_that_can_reorder_forces_the_next_gate_to_sort_again() {
     // The whole reason `preserves_sorting` is declared rather than assumed. A
     // penalty adds a different number to each candidate, so anything can
     // overtake anything and the earlier sort is worthless.
-    let graph =
-        compile(&chain(&[("k", "TestTopK"), ("penalty", "TestPenalty"), ("p", "TestTopP")]));
+    let graph = compile(&chain(&[
+        ("k", "TestTopK"),
+        ("penalty", "TestPenalty"),
+        ("p", "TestTopP"),
+    ]));
     assert_eq!(
         sorts(&graph),
         vec![
@@ -153,8 +168,11 @@ fn one_sort_is_sized_to_the_widest_gate_it_will_serve() {
 fn look_ahead_stops_at_the_node_that_can_reorder() {
     // Widening past a node that scrambles the order would buy nothing, since
     // the far gate has to sort again regardless.
-    let graph =
-        compile(&chain(&[("narrow", "TestTopK"), ("penalty", "TestPenalty"), ("wide", "TestTopP")]));
+    let graph = compile(&chain(&[
+        ("narrow", "TestTopK"),
+        ("penalty", "TestPenalty"),
+        ("wide", "TestTopP"),
+    ]));
     assert_eq!(
         sorts(&graph),
         vec![
@@ -170,7 +188,10 @@ fn needing_both_ends_of_the_ranking_collapses_to_a_full_sort() {
     // No partial sort delivers the largest and the smallest at once, so the
     // merge has to give up rather than quietly serve one of them.
     let graph = compile(&chain(&[("head", "TestTopK"), ("tail", "TestTrimTail")]));
-    assert_eq!(sorts(&graph), vec![("head".to_string(), SortRequirement::Full)]);
+    assert_eq!(
+        sorts(&graph),
+        vec![("head".to_string(), SortRequirement::Full)]
+    );
 }
 
 // ------------------------------------------------------------- the algebra
@@ -240,14 +261,20 @@ fn the_default_contract_claims_no_order_is_preserved() {
 fn a_graph_reports_where_its_sorts_are_before_it_runs() {
     // Section 5.1: the cost has to be legible from the compiled graph, not
     // discovered by running it.
-    let graph =
-        compile(&chain(&[("k", "TestTopK"), ("penalty", "TestPenalty"), ("p", "TestTopP")]));
+    let graph = compile(&chain(&[
+        ("k", "TestTopK"),
+        ("penalty", "TestPenalty"),
+        ("p", "TestTopP"),
+    ]));
     let cost = graph.cost();
 
     assert_eq!(cost.sorts, 2);
     assert_eq!(cost.forward_passes(), 1);
     assert_eq!(
-        graph.sorts().map(|(node, _)| node.path().as_str()).collect::<Vec<_>>(),
+        graph
+            .sorts()
+            .map(|(node, _)| node.path().as_str())
+            .collect::<Vec<_>>(),
         vec!["k", "p"]
     );
 }

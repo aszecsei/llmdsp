@@ -9,7 +9,9 @@
 use std::{env, path::PathBuf};
 
 fn target_is_windows() -> bool {
-    env::var("TARGET").map(|t| t.contains("windows")).unwrap_or(false)
+    env::var("TARGET")
+        .map(|t| t.contains("windows"))
+        .unwrap_or(false)
 }
 
 fn main() {
@@ -133,7 +135,10 @@ fn main() {
         if let Ok(cuda_path) = env::var("CUDA_PATH") {
             let root = PathBuf::from(cuda_path);
             for sub in ["lib/x64", "lib64", "lib"] {
-                println!("cargo:rustc-link-search=native={}", root.join(sub).display());
+                println!(
+                    "cargo:rustc-link-search=native={}",
+                    root.join(sub).display()
+                );
             }
         }
         // "cuda" is the driver-API stub (cuMemCreate, cuDeviceGet, ...), which
@@ -146,7 +151,11 @@ fn main() {
     // C++ runtime. MSVC links its own; everything else needs it named.
     let target = env::var("TARGET").unwrap();
     if !target.contains("msvc") {
-        let cxx = if target.contains("apple") { "c++" } else { "stdc++" };
+        let cxx = if target.contains("apple") {
+            "c++"
+        } else {
+            "stdc++"
+        };
         println!("cargo:rustc-link-lib=dylib={cxx}");
     }
 
@@ -173,7 +182,10 @@ fn main() {
         .write_to_file(PathBuf::from(env::var("OUT_DIR").unwrap()).join("bindings.rs"))
         .expect("could not write bindings");
 
-    println!("cargo:rerun-if-changed={}", vendor.join("include/llama.h").display());
+    println!(
+        "cargo:rerun-if-changed={}",
+        vendor.join("include/llama.h").display()
+    );
     println!("cargo:rerun-if-env-changed=SGRAPH_CUDA");
     println!("cargo:rerun-if-env-changed=CUDA_PATH");
     println!("cargo:rerun-if-env-changed=SGRAPH_CUDA_ARCH");

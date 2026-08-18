@@ -63,7 +63,10 @@ fn a_default_outside_its_own_range_is_caught_at_registration() {
         cost_class: CostClass::Free,
         params: &[ParamSpec {
             name: "k",
-            ty: ParamType::Float { default: 9.0, range: Range { min: 0.0, max: 1.0 } },
+            ty: ParamType::Float {
+                default: 9.0,
+                range: Range { min: 0.0, max: 1.0 },
+            },
             description: "",
         }],
         factory: |_| unreachable!("registration fails first"),
@@ -84,7 +87,10 @@ fn an_unknown_node_type_names_the_palette_it_is_missing_from() {
     let BuildError::UnknownNodeType { known, .. } = &error else {
         panic!("expected an unknown-type error, got {error}");
     };
-    assert!(known.contains("TestCounter"), "the error should list what is available: {known}");
+    assert!(
+        known.contains("TestCounter"),
+        "the error should list what is available: {known}"
+    );
     assert!(error.to_string().contains("Temperature"));
 }
 
@@ -95,7 +101,10 @@ fn a_token_seq_port_may_declare_an_arity_and_other_ports_may_not() {
     let one = sgraph_exec::PortSpec::exactly_one("token", "");
     assert_eq!(one.arity, Arity::ExactlyOne);
     assert_eq!(one.kind, SignalKind::TokenSeq);
-    assert_eq!(sgraph_exec::PortSpec::new("dist", SignalKind::Dist, "").arity, Arity::Any);
+    assert_eq!(
+        sgraph_exec::PortSpec::new("dist", SignalKind::Dist, "").arity,
+        Arity::Any
+    );
 }
 
 // ----------------------------------------------------- structural parameters
@@ -111,7 +120,9 @@ fn a_choice_parameter_falls_back_to_its_declared_default() {
 fn binding_an_undeclared_variant_fails_at_construction_and_lists_the_real_ones() {
     let path = path("gate");
     let mut config = NodeConfig::new(&REQUIRE_NON_EMPTY, &path);
-    let error = config.set_choice("on_empty", "keep_top_1").expect_err("not a declared variant");
+    let error = config
+        .set_choice("on_empty", "keep_top_1")
+        .expect_err("not a declared variant");
     assert_eq!(
         error,
         BindingError::UnknownVariant {
@@ -128,10 +139,18 @@ fn a_choice_resolves_to_the_typed_enum_its_declaration_was_generated_from() {
     // is a compile error rather than a panic on the first workflow using it.
     let path = path("gate");
     let mut config = NodeConfig::new(&REQUIRE_NON_EMPTY, &path);
-    assert_eq!(config.choice_as::<common::OnEmpty>("on_empty"), common::OnEmpty::Error);
+    assert_eq!(
+        config.choice_as::<common::OnEmpty>("on_empty"),
+        common::OnEmpty::Error
+    );
 
-    config.set_choice("on_empty", "ignore").expect("declared variant");
-    assert_eq!(config.choice_as::<common::OnEmpty>("on_empty"), common::OnEmpty::Ignore);
+    config
+        .set_choice("on_empty", "ignore")
+        .expect("declared variant");
+    assert_eq!(
+        config.choice_as::<common::OnEmpty>("on_empty"),
+        common::OnEmpty::Ignore
+    );
 }
 
 #[test]
@@ -150,8 +169,13 @@ fn a_dynamic_parameter_cannot_be_fixed_at_construction() {
     // connected edge outranks everything else on every evaluation.
     let path = path("scale");
     let mut config = NodeConfig::new(&SCALE, &path);
-    let error = config.set_choice("factor", "1.0").expect_err("factor is dynamic");
-    assert!(matches!(error, BindingError::NotANumber { .. }), "got {error}");
+    let error = config
+        .set_choice("factor", "1.0")
+        .expect_err("factor is dynamic");
+    assert!(
+        matches!(error, BindingError::NotANumber { .. }),
+        "got {error}"
+    );
 }
 
 #[test]
@@ -163,15 +187,18 @@ fn a_structural_parameter_changes_the_node_that_is_built() {
 
     for (variant, expect_error) in [("error", true), ("ignore", false)] {
         let mut config = NodeConfig::new(&REQUIRE_NON_EMPTY, &path);
-        config.set_choice("on_empty", variant).expect("declared variant");
+        config
+            .set_choice("on_empty", variant)
+            .expect("declared variant");
         let node = registry.instantiate(&config).expect("builds");
 
         let mut state = RequestState::new(7);
         let key = common::key_by_id(path.as_str());
-        let index = state.insert(path.clone(), &key, node.as_ref()).expect("fresh path");
+        let index = state
+            .insert(path.clone(), &key, node.as_ref())
+            .expect("fresh path");
         let mut outputs = Vec::new();
-        let result =
-            state.apply(index, node.as_ref(), &mut pool, &[empty], &[], &mut outputs);
+        let result = state.apply(index, node.as_ref(), &mut pool, &[empty], &[], &mut outputs);
 
         assert_eq!(result.is_err(), expect_error, "on_empty = {variant}");
     }
@@ -187,32 +214,59 @@ fn a_dynamic_parameter_is_rechecked_against_its_range_on_every_evaluation() {
     assert_eq!(factor.check(2.0), Ok(()));
     assert_eq!(
         factor.check(9.0),
-        Err(ParamError::OutOfRange { value: 9.0, min: 0.0, max: 8.0 })
+        Err(ParamError::OutOfRange {
+            value: 9.0,
+            min: 0.0,
+            max: 8.0
+        })
     );
     // Matched rather than compared: NaN is never equal to itself, which is
     // exactly why a range check alone would let it through.
-    assert!(matches!(factor.check(f64::NAN), Err(ParamError::NotFinite { .. })));
-    assert!(matches!(factor.check(f64::INFINITY), Err(ParamError::NotFinite { .. })));
+    assert!(matches!(
+        factor.check(f64::NAN),
+        Err(ParamError::NotFinite { .. })
+    ));
+    assert!(matches!(
+        factor.check(f64::INFINITY),
+        Err(ParamError::NotFinite { .. })
+    ));
 }
 
 #[test]
 fn an_int_parameter_rejects_a_fractional_value_from_a_scalar_edge() {
     let spec = ParamSpec {
         name: "k",
-        ty: ParamType::Int { default: 40, range: Range { min: 1.0, max: 100.0 } },
+        ty: ParamType::Int {
+            default: 40,
+            range: Range {
+                min: 1.0,
+                max: 100.0,
+            },
+        },
         description: "",
     };
     assert_eq!(spec.check(40.0), Ok(()));
-    assert_eq!(spec.check(40.5), Err(ParamError::NotAnInteger { value: 40.5 }));
+    assert_eq!(
+        spec.check(40.5),
+        Err(ParamError::NotAnInteger { value: 40.5 })
+    );
     assert_eq!(
         spec.check(0.0),
-        Err(ParamError::OutOfRange { value: 0.0, min: 1.0, max: 100.0 })
+        Err(ParamError::OutOfRange {
+            value: 0.0,
+            min: 1.0,
+            max: 100.0
+        })
     );
 }
 
 #[test]
 fn a_bool_parameter_admits_only_zero_and_one() {
-    let spec = ParamSpec { name: "flag", ty: ParamType::Bool { default: false }, description: "" };
+    let spec = ParamSpec {
+        name: "flag",
+        ty: ParamType::Bool { default: false },
+        description: "",
+    };
     assert_eq!(spec.check(1.0), Ok(()));
     assert_eq!(spec.check(0.0), Ok(()));
     assert_eq!(spec.check(0.5), Err(ParamError::NotABool { value: 0.5 }));
@@ -233,11 +287,17 @@ fn a_node_reads_the_value_resolved_for_this_evaluation_not_its_default() {
 
     let mut pool = SignalPool::new(N_VOCAB);
     let handle = pool.alloc_dist();
-    pool.dist_mut(handle).entries.push(Candidate { id: 3, logit: 2.0, p: 0.0 });
+    pool.dist_mut(handle).entries.push(Candidate {
+        id: 3,
+        logit: 2.0,
+        p: 0.0,
+    });
 
     let mut state = RequestState::new(1);
     let key = common::key_by_id(path.as_str());
-    let index = state.insert(path.clone(), &key, node.as_ref()).expect("fresh path");
+    let index = state
+        .insert(path.clone(), &key, node.as_ref())
+        .expect("fresh path");
     let mut outputs = Vec::new();
     state
         .apply(
@@ -245,7 +305,10 @@ fn a_node_reads_the_value_resolved_for_this_evaluation_not_its_default() {
             node.as_ref(),
             &mut pool,
             &[Signal::Dist(handle)],
-            &[ParamValue { name: "factor", value: 3.0 }],
+            &[ParamValue {
+                name: "factor",
+                value: 3.0,
+            }],
             &mut outputs,
         )
         .expect("in range");
@@ -264,9 +327,18 @@ fn reading_an_unresolved_parameter_is_an_executor_bug_and_says_so() {
     let handle = Signal::Dist(pool.alloc_dist());
     let mut state = RequestState::new(1);
     let key = common::key_by_id(path.as_str());
-    let index = state.insert(path.clone(), &key, node.as_ref()).expect("fresh path");
+    let index = state
+        .insert(path.clone(), &key, node.as_ref())
+        .expect("fresh path");
     let mut outputs = Vec::new();
-    let _ = state.apply(index, node.as_ref(), &mut pool, &[handle], &[], &mut outputs);
+    let _ = state.apply(
+        index,
+        node.as_ref(),
+        &mut pool,
+        &[handle],
+        &[],
+        &mut outputs,
+    );
 }
 
 // ------------------------------------------------------------ port contract
@@ -274,14 +346,20 @@ fn reading_an_unresolved_parameter_is_an_executor_bug_and_says_so() {
 #[test]
 #[should_panic(expected = "every edge carries a value on every evaluation")]
 fn a_node_that_leaves_an_output_port_unwritten_is_caught_d11() {
-    let registry = { let mut r = NodeRegistry::new(); r.register(&SILENT); r };
+    let registry = {
+        let mut r = NodeRegistry::new();
+        r.register(&SILENT);
+        r
+    };
     let path = path("silent");
     let node = common::build(&registry, "TestSilent", &path);
 
     let mut pool = SignalPool::new(N_VOCAB);
     let mut state = RequestState::new(1);
     let key = common::key_by_id(path.as_str());
-    let index = state.insert(path.clone(), &key, node.as_ref()).expect("fresh path");
+    let index = state
+        .insert(path.clone(), &key, node.as_ref())
+        .expect("fresh path");
     let mut outputs = Vec::new();
     let _ = state.apply(index, node.as_ref(), &mut pool, &[], &[], &mut outputs);
 }
@@ -291,14 +369,20 @@ fn a_node_that_leaves_an_output_port_unwritten_is_caught_d11() {
 fn emitting_the_wrong_signal_type_names_the_node_at_fault_not_its_consumer() {
     // Without this the mismatch surfaces at the downstream expect_dist, which
     // names the innocent consumer.
-    let registry = { let mut r = NodeRegistry::new(); r.register(&MISTYPED); r };
+    let registry = {
+        let mut r = NodeRegistry::new();
+        r.register(&MISTYPED);
+        r
+    };
     let path = path("mistyped");
     let node = common::build(&registry, "TestMistyped", &path);
 
     let mut pool = SignalPool::new(N_VOCAB);
     let mut state = RequestState::new(1);
     let key = common::key_by_id(path.as_str());
-    let index = state.insert(path.clone(), &key, node.as_ref()).expect("fresh path");
+    let index = state
+        .insert(path.clone(), &key, node.as_ref())
+        .expect("fresh path");
     let mut outputs = Vec::new();
     let _ = state.apply(index, node.as_ref(), &mut pool, &[], &[], &mut outputs);
 }
@@ -313,7 +397,9 @@ fn supplying_the_wrong_number_of_inputs_is_caught_before_the_node_runs() {
     let mut pool = SignalPool::new(N_VOCAB);
     let mut state = RequestState::new(1);
     let key = common::key_by_id(path.as_str());
-    let index = state.insert(path.clone(), &key, node.as_ref()).expect("fresh path");
+    let index = state
+        .insert(path.clone(), &key, node.as_ref())
+        .expect("fresh path");
     let mut outputs = Vec::new();
     let _ = state.apply(index, node.as_ref(), &mut pool, &[], &[], &mut outputs);
 }
@@ -332,7 +418,9 @@ fn an_evaluation_error_names_the_instance_that_produced_it() {
     let empty = Signal::Dist(pool.alloc_dist());
     let mut state = RequestState::new(1);
     let key = common::key_by_id(path.as_str());
-    let index = state.insert(path.clone(), &key, node.as_ref()).expect("fresh path");
+    let index = state
+        .insert(path.clone(), &key, node.as_ref())
+        .expect("fresh path");
     let mut outputs = Vec::new();
     let error = state
         .apply(index, node.as_ref(), &mut pool, &[empty], &[], &mut outputs)

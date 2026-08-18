@@ -62,11 +62,15 @@ impl CompiledGraph {
                     }
                     // Filled per evaluation. The default stands in so the slot
                     // is never uninitialised.
-                    ParamBinding::Edge(_) => {
-                        spec.ty.default_value().expect("a dynamic parameter has a numeric default")
-                    }
+                    ParamBinding::Edge(_) => spec
+                        .ty
+                        .default_value()
+                        .expect("a dynamic parameter has a numeric default"),
                 };
-                values.push(ParamValue { name: plan.param, value });
+                values.push(ParamValue {
+                    name: plan.param,
+                    value,
+                });
             }
             slots.push(values);
         }
@@ -106,8 +110,13 @@ impl RequestParams {
         let declaration = compiled.node().declaration();
 
         for (slot, plan) in self.slots[node].iter_mut().zip(compiled.params()) {
-            let ParamBinding::Edge(source) = &plan.binding else { continue };
-            debug_assert!(source.node < node, "a source runs before the node reading it");
+            let ParamBinding::Edge(source) = &plan.binding else {
+                continue;
+            };
+            debug_assert!(
+                source.node < node,
+                "a source runs before the node reading it"
+            );
 
             let signal = outputs[source.node][source.port];
             let value = match signal {

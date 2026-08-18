@@ -47,7 +47,10 @@ impl StreamKey {
     /// Pass only the ones that exist: an unsalted instance is transparent and
     /// must not contribute a placeholder, or extraction would stop being free.
     pub fn new(salts: Vec<Uid>, identity: Identity<'_>) -> Self {
-        Self { salts, identity: identity.encode() }
+        Self {
+            salts,
+            identity: identity.encode(),
+        }
     }
 
     /// A node in the root workflow, or one whose enclosing instances are all
@@ -61,7 +64,10 @@ impl StreamKey {
     pub fn nested(&self, salt: Option<&Uid>, identity: Identity<'_>) -> Self {
         let mut salts = self.salts.clone();
         salts.extend(salt.cloned());
-        Self { salts, identity: identity.encode() }
+        Self {
+            salts,
+            identity: identity.encode(),
+        }
     }
 
     pub fn salts(&self) -> &[Uid] {

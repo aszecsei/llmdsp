@@ -36,8 +36,8 @@ pub use pool::{PoolStats, Recyclable, SignalPool};
 pub use registry::{BuildError, NodeConfig, NodeRegistry};
 pub use request::RequestParams;
 pub use rng::{StreamPosition, StreamRng};
-pub use stream_key::StreamKey;
 pub use signal::{
     Candidate, CandidateSet, DistHandle, FieldHandle, MaskHandle, Signal, TokenId, TokenSeqHandle,
 };
 pub use state::{Checkpoint, NodeIndex, NodeState, RequestState, StateError};
+pub use stream_key::StreamKey;

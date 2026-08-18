@@ -47,12 +47,18 @@ fn first_draw(seed: u64, key: &StreamKey) -> u64 {
 fn the_same_seed_and_key_derive_the_same_stream() {
     // The floor of reproducibility (section 8): a published workflow re-run on
     // the same seed must land in the same place.
-    assert_eq!(first_draw(42, &key_by_id("sample")), first_draw(42, &key_by_id("sample")));
+    assert_eq!(
+        first_draw(42, &key_by_id("sample")),
+        first_draw(42, &key_by_id("sample"))
+    );
 }
 
 #[test]
 fn a_different_request_seed_gives_a_different_stream() {
-    assert_ne!(first_draw(42, &key_by_id("sample")), first_draw(43, &key_by_id("sample")));
+    assert_ne!(
+        first_draw(42, &key_by_id("sample")),
+        first_draw(43, &key_by_id("sample"))
+    );
 }
 
 #[test]
@@ -212,18 +218,24 @@ fn draw_from(seed: u64, ids: &[&str], target: &str) -> f32 {
     for id in ids {
         let path = path(id);
         let node = common::build(&registry, "TestRoll", &path);
-        let index = state.insert(path, &key_by_id(id), node.as_ref()).expect("ids are unique");
+        let index = state
+            .insert(path, &key_by_id(id), node.as_ref())
+            .expect("ids are unique");
         nodes.push((index, node));
     }
 
-    let target_index = state.index_of(&path(target)).expect("target is in the graph");
+    let target_index = state
+        .index_of(&path(target))
+        .expect("target is in the graph");
     let (index, node) = nodes
         .iter()
         .find(|(index, _)| *index == target_index)
         .expect("indices come from the same insertion");
 
     let mut outputs = Vec::new();
-    state.apply(*index, node.as_ref(), &mut pool, &[], &[], &mut outputs).expect("no params");
+    state
+        .apply(*index, node.as_ref(), &mut pool, &[], &[], &mut outputs)
+        .expect("no params");
     outputs[0].expect_scalar()
 }
 
@@ -258,7 +270,9 @@ fn a_node_that_draws_without_declaring_it_is_caught_rather_than_handed_a_stream(
     let path = path("sneaky");
     let node = common::build(&registry, "TestSneakyRoll", &path);
     let mut state = RequestState::new(1);
-    let index = state.insert(path, &key_by_id("sneaky"), node.as_ref()).expect("fresh");
+    let index = state
+        .insert(path, &key_by_id("sneaky"), node.as_ref())
+        .expect("fresh");
 
     let mut pool = SignalPool::new(N_VOCAB);
     let mut outputs = Vec::new();

@@ -60,7 +60,9 @@ impl StreamRng {
         hasher.update(key.encode());
         let seed: [u8; 32] = hasher.finalize().into();
 
-        Self { inner: ChaCha8Rng::from_seed(seed) }
+        Self {
+            inner: ChaCha8Rng::from_seed(seed),
+        }
     }
 
     pub fn position(&self) -> StreamPosition {

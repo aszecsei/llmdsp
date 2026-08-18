@@ -7,7 +7,12 @@
 
 pub mod error;
 
-#[allow(non_upper_case_globals, non_camel_case_types, non_snake_case, dead_code)]
+#[allow(
+    non_upper_case_globals,
+    non_camel_case_types,
+    non_snake_case,
+    dead_code
+)]
 pub mod ffi {
     include!(concat!(env!("OUT_DIR"), "/bindings.rs"));
 }
@@ -47,14 +52,16 @@ impl Model {
 
     pub fn vocab(&self) -> Vocab<'_> {
         let raw = unsafe { ffi::llama_model_get_vocab(self.raw.as_ptr()) };
-        Vocab { raw, _model: std::marker::PhantomData }
+        Vocab {
+            raw,
+            _model: std::marker::PhantomData,
+        }
     }
 
     pub fn describe(&self) -> String {
         let mut buf = vec![0u8; 256];
-        let n = unsafe {
-            ffi::llama_model_desc(self.raw.as_ptr(), buf.as_mut_ptr().cast(), buf.len())
-        };
+        let n =
+            unsafe { ffi::llama_model_desc(self.raw.as_ptr(), buf.as_mut_ptr().cast(), buf.len()) };
         buf.truncate(n.max(0) as usize);
         String::from_utf8_lossy(&buf).into_owned()
     }
@@ -116,13 +123,27 @@ impl<'m> Vocab<'m> {
     pub fn token_to_piece(&self, token: ffi::llama_token) -> String {
         let mut buf = vec![0u8; 64];
         let mut n = unsafe {
-            ffi::llama_token_to_piece(self.raw, token, buf.as_mut_ptr().cast(), buf.len() as i32, 0, true)
+            ffi::llama_token_to_piece(
+                self.raw,
+                token,
+                buf.as_mut_ptr().cast(),
+                buf.len() as i32,
+                0,
+                true,
+            )
         };
         if n < 0 {
             // Negative return is the required length; retry once at that size.
             buf.resize((-n) as usize, 0);
             n = unsafe {
-                ffi::llama_token_to_piece(self.raw, token, buf.as_mut_ptr().cast(), buf.len() as i32, 0, true)
+                ffi::llama_token_to_piece(
+                    self.raw,
+                    token,
+                    buf.as_mut_ptr().cast(),
+                    buf.len() as i32,
+                    0,
+                    true,
+                )
             };
         }
         buf.truncate(n.max(0) as usize);
@@ -174,7 +195,10 @@ impl<'m> Context<'m> {
         let batch = unsafe { ffi::llama_batch_get_one(tokens.as_mut_ptr(), tokens.len() as i32) };
         let code = unsafe { ffi::llama_decode(self.raw.as_ptr(), batch) };
         if code != 0 {
-            return Err(LlamaError::Decode { code, n_tokens: tokens.len() });
+            return Err(LlamaError::Decode {
+                code,
+                n_tokens: tokens.len(),
+            });
         }
         self.n_outputs = 1;
         Ok(())
@@ -185,7 +209,10 @@ impl<'m> Context<'m> {
     pub fn logits_ith(&self, i: i32) -> Result<&[f32]> {
         let ptr = unsafe { ffi::llama_get_logits_ith(self.raw.as_ptr(), i) };
         if ptr.is_null() {
-            return Err(LlamaError::NoLogits { index: i, n_outputs: self.n_outputs });
+            return Err(LlamaError::NoLogits {
+                index: i,
+                n_outputs: self.n_outputs,
+            });
         }
         Ok(unsafe { std::slice::from_raw_parts(ptr, self.n_vocab) })
     }

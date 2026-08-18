@@ -87,7 +87,10 @@ impl<T: Any + Clone + PartialEq + Debug + Send> NodeState for T {
     }
 
     fn state_eq(&self, other: &dyn NodeState) -> bool {
-        other.as_any().downcast_ref::<T>().is_some_and(|other| self == other)
+        other
+            .as_any()
+            .downcast_ref::<T>()
+            .is_some_and(|other| self == other)
     }
 }
 
@@ -97,7 +100,10 @@ impl<T: Any + Clone + PartialEq + Debug + Send> NodeState for T {
 /// was crossed -- an executor bug, not anything a workflow can express.
 #[track_caller]
 pub(crate) fn downcast<T: Any>(state: &dyn NodeState) -> &T {
-    state.as_any().downcast_ref::<T>().unwrap_or_else(|| mismatch::<T>(state))
+    state
+        .as_any()
+        .downcast_ref::<T>()
+        .unwrap_or_else(|| mismatch::<T>(state))
 }
 
 #[track_caller]
@@ -105,7 +111,10 @@ pub(crate) fn downcast_mut<T: Any>(state: &mut dyn NodeState) -> &mut T {
     if state.as_any().downcast_ref::<T>().is_none() {
         mismatch::<T>(state);
     }
-    state.as_any_mut().downcast_mut::<T>().expect("checked immediately above")
+    state
+        .as_any_mut()
+        .downcast_mut::<T>()
+        .expect("checked immediately above")
 }
 
 #[cold]
@@ -172,7 +181,11 @@ pub struct RequestState {
 
 impl RequestState {
     pub fn new(seed: u64) -> Self {
-        Self { seed, slots: Vec::new(), by_path: HashMap::new() }
+        Self {
+            seed,
+            slots: Vec::new(),
+            by_path: HashMap::new(),
+        }
     }
 
     pub fn seed(&self) -> u64 {
@@ -384,7 +397,8 @@ impl RequestState {
         let slot = &mut slots[index.get()];
         let expected = node.declaration().type_name;
         assert_eq!(
-            slot.node_type, expected,
+            slot.node_type,
+            expected,
             "slot {} holds state for a {} node but was addressed with a {} node",
             index.get(),
             slot.node_type,
@@ -436,6 +450,8 @@ impl PartialEq for Checkpoint {
 
 impl Debug for Checkpoint {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Checkpoint").field("nodes", &self.slots.len()).finish()
+        f.debug_struct("Checkpoint")
+            .field("nodes", &self.slots.len())
+            .finish()
     }
 }

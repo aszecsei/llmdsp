@@ -40,10 +40,21 @@ use sgraph_format::{LiteralValue, Range};
 /// checked.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ParamType {
-    Float { default: f64, range: Range },
-    Int { default: i64, range: Range },
-    Bool { default: bool },
-    Choice { default: &'static str, variants: &'static [&'static str] },
+    Float {
+        default: f64,
+        range: Range,
+    },
+    Int {
+        default: i64,
+        range: Range,
+    },
+    Bool {
+        default: bool,
+    },
+    Choice {
+        default: &'static str,
+        variants: &'static [&'static str],
+    },
     /// Names something the *workflow* declares -- an input, an output, or an
     /// argument.
     ///
@@ -51,7 +62,9 @@ pub enum ParamType {
     /// fixed by the node type: an `Output` node binds one of whatever outputs
     /// the workflow around it happens to declare. Narrowing therefore happens
     /// against the document, at load, rather than against a `&'static` list.
-    Reference { space: NameSpace },
+    Reference {
+        space: NameSpace,
+    },
 }
 
 /// Which of a workflow's declaration lists a [`Reference`](ParamType::Reference)
@@ -80,7 +93,10 @@ impl ParamType {
     /// structural: no signal type carries either, so both are fixed when the
     /// node is constructed.
     pub fn is_dynamic(self) -> bool {
-        matches!(self, ParamType::Float { .. } | ParamType::Int { .. } | ParamType::Bool { .. })
+        matches!(
+            self,
+            ParamType::Float { .. } | ParamType::Int { .. } | ParamType::Bool { .. }
+        )
     }
 
     /// The declared default as the number a dynamic parameter resolves to.
@@ -161,7 +177,11 @@ fn in_range(value: f64, range: Range) -> Result<(), ParamError> {
     if range.contains(value) {
         Ok(())
     } else {
-        Err(ParamError::OutOfRange { value, min: range.min, max: range.max })
+        Err(ParamError::OutOfRange {
+            value,
+            min: range.min,
+            max: range.max,
+        })
     }
 }
 
@@ -269,7 +289,11 @@ pub enum BindingError {
     NotAName { space: &'static str, found: String },
 
     #[error("this workflow declares no {space} named {name:?}; it declares: {declared}")]
-    UnknownName { space: &'static str, name: String, declared: String },
+    UnknownName {
+        space: &'static str,
+        name: String,
+        declared: String,
+    },
 
     #[error("this parameter names a declared {space}, so it must be bound; nothing binds it")]
     ReferenceUnbound { space: &'static str },
@@ -289,9 +313,7 @@ pub enum BindingError {
     #[error("argument {argument:?} is not declared by this workflow; it declares: {declared}")]
     UnknownArgument { argument: String, declared: String },
 
-    #[error(
-        "the child declares argument {argument:?} with no default, so the parent must bind it"
-    )]
+    #[error("the child declares argument {argument:?} with no default, so the parent must bind it")]
     ChildArgumentUnbound { argument: String },
 
     #[error(
@@ -326,9 +348,7 @@ impl ParamSpec {
     pub fn range(&self) -> Option<Range> {
         match self.ty {
             ParamType::Float { range, .. } | ParamType::Int { range, .. } => Some(range),
-            ParamType::Bool { .. } | ParamType::Choice { .. } | ParamType::Reference { .. } => {
-                None
-            }
+            ParamType::Bool { .. } | ParamType::Choice { .. } | ParamType::Reference { .. } => None,
         }
     }
 
@@ -430,7 +450,11 @@ impl<'a> ParamValues<'a> {
     #[track_caller]
     pub fn int(&self, name: &str) -> i64 {
         let value = self.get(name);
-        debug_assert_eq!(value.fract(), 0.0, "parameter {name:?} passed its int check as {value}");
+        debug_assert_eq!(
+            value.fract(),
+            0.0,
+            "parameter {name:?} passed its int check as {value}"
+        );
         value as i64
     }
 

@@ -42,7 +42,10 @@ impl SignalKind {
     /// for v2 multi-model work and unenforced in v1, where a single model makes
     /// it trivially uniform.
     pub fn is_vocab_scoped(self) -> bool {
-        matches!(self, SignalKind::Dist | SignalKind::Field | SignalKind::Mask)
+        matches!(
+            self,
+            SignalKind::Dist | SignalKind::Field | SignalKind::Mask
+        )
     }
 
     /// Whether ports of this type declare an arity expectation.
@@ -80,7 +83,11 @@ pub struct SignalSpec {
 
 impl SignalSpec {
     pub fn new(kind: SignalKind) -> Self {
-        Self { kind, vocab: None, arity: None }
+        Self {
+            kind,
+            vocab: None,
+            arity: None,
+        }
     }
 }
 

@@ -198,11 +198,21 @@ pub struct PortSpec {
 
 impl PortSpec {
     pub const fn new(name: &'static str, kind: SignalKind, description: &'static str) -> Self {
-        Self { name, kind, arity: Arity::Any, description }
+        Self {
+            name,
+            kind,
+            arity: Arity::Any,
+            description,
+        }
     }
 
     pub const fn exactly_one(name: &'static str, description: &'static str) -> Self {
-        Self { name, kind: SignalKind::TokenSeq, arity: Arity::ExactlyOne, description }
+        Self {
+            name,
+            kind: SignalKind::TokenSeq,
+            arity: Arity::ExactlyOne,
+            description,
+        }
     }
 }
 
@@ -219,14 +229,20 @@ pub struct Ports {
 
 impl Ports {
     pub const fn fixed(inputs: &'static [PortSpec], outputs: &'static [PortSpec]) -> Self {
-        Self { inputs: Cow::Borrowed(inputs), outputs: Cow::Borrowed(outputs) }
+        Self {
+            inputs: Cow::Borrowed(inputs),
+            outputs: Cow::Borrowed(outputs),
+        }
     }
 
     pub fn new(
         inputs: impl Into<Cow<'static, [PortSpec]>>,
         outputs: impl Into<Cow<'static, [PortSpec]>>,
     ) -> Self {
-        Self { inputs: inputs.into(), outputs: outputs.into() }
+        Self {
+            inputs: inputs.into(),
+            outputs: outputs.into(),
+        }
     }
 
     pub fn inputs(&self) -> &[PortSpec] {
@@ -260,7 +276,10 @@ impl Ports {
 #[track_caller]
 fn check_port_names(type_name: &str, direction: &str, ports: &[PortSpec]) {
     for (index, port) in ports.iter().enumerate() {
-        assert!(!port.name.is_empty(), "node type {type_name} has an unnamed {direction} port");
+        assert!(
+            !port.name.is_empty(),
+            "node type {type_name} has an unnamed {direction} port"
+        );
         assert!(
             port.arity == Arity::Any || port.kind.has_arity(),
             "node type {type_name} declares an arity on {direction} port {:?}, which is a {:?}; \
@@ -269,7 +288,9 @@ fn check_port_names(type_name: &str, direction: &str, ports: &[PortSpec]) {
             port.kind
         );
         assert!(
-            !ports[..index].iter().any(|earlier| earlier.name == port.name),
+            !ports[..index]
+                .iter()
+                .any(|earlier| earlier.name == port.name),
             "node type {type_name} declares two {direction} ports named {:?}",
             port.name
         );
@@ -348,20 +369,32 @@ impl NodeDeclaration {
     /// available instead of only what was wrong.
     pub fn param_names(&self) -> String {
         let names: Vec<&str> = self.params.iter().map(|spec| spec.name).collect();
-        if names.is_empty() { "(none)".to_string() } else { names.join(", ") }
+        if names.is_empty() {
+            "(none)".to_string()
+        } else {
+            names.join(", ")
+        }
     }
 
     /// Internal consistency of a declaration. Panics for the same reason
     /// [`Ports::validate`] does.
     #[track_caller]
     pub fn validate(&self) {
-        assert!(!self.type_name.is_empty(), "a node declaration has an empty type name");
+        assert!(
+            !self.type_name.is_empty(),
+            "a node declaration has an empty type name"
+        );
 
         for (index, spec) in self.params.iter().enumerate() {
             let type_name = self.type_name;
-            assert!(!spec.name.is_empty(), "node type {type_name} has an unnamed parameter");
             assert!(
-                !self.params[..index].iter().any(|earlier| earlier.name == spec.name),
+                !spec.name.is_empty(),
+                "node type {type_name} has an unnamed parameter"
+            );
+            assert!(
+                !self.params[..index]
+                    .iter()
+                    .any(|earlier| earlier.name == spec.name),
                 "node type {type_name} declares two parameters named {:?}",
                 spec.name
             );
@@ -468,7 +501,12 @@ impl<'a> NodeCtx<'a> {
         state: Option<&'a mut dyn NodeState>,
         rng: Option<&'a mut StreamRng>,
     ) -> Self {
-        Self { path, node_type, state, rng }
+        Self {
+            path,
+            node_type,
+            state,
+            rng,
+        }
     }
 
     pub fn path(&self) -> &InstancePath {
@@ -502,7 +540,9 @@ impl<'a> NodeCtx<'a> {
     #[track_caller]
     pub fn rng(&mut self) -> &mut StreamRng {
         let node_type = self.node_type;
-        self.rng.as_deref_mut().unwrap_or_else(|| deterministic(node_type))
+        self.rng
+            .as_deref_mut()
+            .unwrap_or_else(|| deterministic(node_type))
     }
 
     /// Tags a parameter rejection with the node that produced it.
@@ -527,7 +567,9 @@ impl<'a> NodeCtx<'a> {
 
     #[track_caller]
     fn state_slot(&self) -> &dyn NodeState {
-        self.state.as_deref().unwrap_or_else(|| stateless(self.node_type))
+        self.state
+            .as_deref()
+            .unwrap_or_else(|| stateless(self.node_type))
     }
 }
 
@@ -560,7 +602,10 @@ pub struct EvalCtx<'a> {
 
 impl<'a> EvalCtx<'a> {
     pub fn new(node: NodeCtx<'a>, params: &'a [ParamValue]) -> Self {
-        Self { node, params: ParamValues::new(params) }
+        Self {
+            node,
+            params: ParamValues::new(params),
+        }
     }
 
     pub fn params(&self) -> ParamValues<'a> {
@@ -605,7 +650,12 @@ impl<'a> Outputs<'a> {
         buf: &'a mut Vec<Signal>,
     ) -> Self {
         buf.clear();
-        Self { path, node_type, specs, buf }
+        Self {
+            path,
+            node_type,
+            specs,
+            buf,
+        }
     }
 
     #[track_caller]
@@ -664,5 +714,9 @@ pub enum EvalError {
         "node {path} ({node_type}): {cause} emptied the candidate set. Set this node's on_empty \
          parameter to \"ignore\" or \"keep_top_1\" if that is intended."
     )]
-    EmptyDistribution { path: InstancePath, node_type: &'static str, cause: &'static str },
+    EmptyDistribution {
+        path: InstancePath,
+        node_type: &'static str,
+        cause: &'static str,
+    },
 }

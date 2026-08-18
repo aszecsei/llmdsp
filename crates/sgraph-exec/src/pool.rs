@@ -76,7 +76,13 @@ struct Arena<T> {
 
 impl<T: Default + Recyclable> Arena<T> {
     fn new() -> Self {
-        Self { slots: Vec::new(), free: Vec::new(), live: 0, peak_live: 0, allocs: 0 }
+        Self {
+            slots: Vec::new(),
+            free: Vec::new(),
+            live: 0,
+            peak_live: 0,
+            allocs: 0,
+        }
     }
 
     fn alloc(&mut self) -> (u32, u32) {
@@ -92,7 +98,11 @@ impl<T: Default + Recyclable> Arena<T> {
         }
 
         let index = u32::try_from(self.slots.len()).expect("pool slot count exceeds u32");
-        self.slots.push(Slot { value: T::default(), generation: 0, live: true });
+        self.slots.push(Slot {
+            value: T::default(),
+            generation: 0,
+            live: true,
+        });
         (index, 0)
     }
 
@@ -103,7 +113,12 @@ impl<T: Default + Recyclable> Arena<T> {
             .get(index as usize)
             .unwrap_or_else(|| stale("out-of-range slot", index, generation, 0));
         if !slot.live || slot.generation != generation {
-            stale("released or reused buffer", index, generation, slot.generation);
+            stale(
+                "released or reused buffer",
+                index,
+                generation,
+                slot.generation,
+            );
         }
         slot
     }
@@ -253,7 +268,8 @@ impl SignalPool {
         a: DistHandle,
         b: DistHandle,
     ) -> (&mut CandidateSet, &mut CandidateSet) {
-        self.dists.get_two_mut((a.index, a.generation), (b.index, b.generation))
+        self.dists
+            .get_two_mut((a.index, a.generation), (b.index, b.generation))
     }
 
     // ----------------------------------------------------------- field

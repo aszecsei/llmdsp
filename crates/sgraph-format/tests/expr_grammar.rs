@@ -44,7 +44,11 @@ fn unary_minus_nests_and_binds_tighter_than_binary_ops() {
 #[test]
 fn resolves_argument_references() {
     assert_eq!(
-        eval("temperature * 2 + guidance", &[("temperature", 0.5), ("guidance", 1.5)]).unwrap(),
+        eval(
+            "temperature * 2 + guidance",
+            &[("temperature", 0.5), ("guidance", 1.5)]
+        )
+        .unwrap(),
         2.5
     );
 }
@@ -76,7 +80,10 @@ fn min_max_are_two_ary_only() {
 fn division_by_zero_is_an_error_not_an_infinity() {
     assert_eq!(eval("1 / 0", &[]).unwrap_err(), ExprError::DivisionByZero);
     assert_eq!(eval("1 % 0", &[]).unwrap_err(), ExprError::DivisionByZero);
-    assert_eq!(eval("x / y", &[("x", 1.0), ("y", 0.0)]).unwrap_err(), ExprError::DivisionByZero);
+    assert_eq!(
+        eval("x / y", &[("x", 1.0), ("y", 0.0)]).unwrap_err(),
+        ExprError::DivisionByZero
+    );
 }
 
 #[test]
@@ -89,7 +96,12 @@ fn overflow_to_infinity_is_an_error_not_a_value() {
 #[test]
 fn unknown_argument_reference_is_an_error() {
     let err = eval("nope + 1", &[("temperature", 0.8)]).unwrap_err();
-    assert_eq!(err, ExprError::UnknownArgument { name: "nope".to_string() });
+    assert_eq!(
+        err,
+        ExprError::UnknownArgument {
+            name: "nope".to_string()
+        }
+    );
 }
 
 // ------------------------------------------------- deliberate exclusions
@@ -130,7 +142,10 @@ fn the_unsupported_message_points_at_the_graph_not_the_syntax() {
     // The error text is load-bearing: it is what stops an author concluding the
     // feature exists and they merely typed it wrong.
     let msg = Expr::parse("a > b").unwrap_err().to_string();
-    assert!(msg.contains("Schmitt Trigger"), "message should redirect to the graph: {msg}");
+    assert!(
+        msg.contains("Schmitt Trigger"),
+        "message should redirect to the graph: {msg}"
+    );
 }
 
 // ---------------------------------------------------------- malformed input
@@ -147,7 +162,10 @@ fn malformed_expressions_are_rejected() {
 #[test]
 fn trailing_input_is_rejected_rather_than_silently_ignored() {
     let err = Expr::parse("1 + 2)").unwrap_err();
-    assert!(matches!(err, ExprError::TrailingInput { .. }), "got {err:?}");
+    assert!(
+        matches!(err, ExprError::TrailingInput { .. }),
+        "got {err:?}"
+    );
 }
 
 // ------------------------------------------------------------ introspection
@@ -160,5 +178,10 @@ fn referenced_args_are_reported_deduplicated_for_cycle_detection() {
 
 #[test]
 fn referenced_args_is_empty_for_a_constant_expression() {
-    assert!(Expr::parse("1 + 2 * 3").unwrap().referenced_args().is_empty());
+    assert!(
+        Expr::parse("1 + 2 * 3")
+            .unwrap()
+            .referenced_args()
+            .is_empty()
+    );
 }

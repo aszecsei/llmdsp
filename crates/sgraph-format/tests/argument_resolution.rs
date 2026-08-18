@@ -20,7 +20,10 @@ fn decl(name: &str, ty: ArgType) -> ArgumentDecl {
 }
 
 fn with_default(name: &str, default: f64) -> ArgumentDecl {
-    ArgumentDecl { default: Some(ArgValue::Float(default)), ..decl(name, ArgType::Float) }
+    ArgumentDecl {
+        default: Some(ArgValue::Float(default)),
+        ..decl(name, ArgType::Float)
+    }
 }
 
 fn derived(name: &str, source: &str) -> ArgumentDecl {
@@ -36,7 +39,10 @@ fn ranged(mut d: ArgumentDecl, min: f64, max: f64) -> ArgumentDecl {
 }
 
 fn supplied(pairs: &[(&str, f64)]) -> BTreeMap<String, ArgValue> {
-    pairs.iter().map(|(k, v)| ((*k).to_string(), ArgValue::Float(*v))).collect()
+    pairs
+        .iter()
+        .map(|(k, v)| ((*k).to_string(), ArgValue::Float(*v)))
+        .collect()
 }
 
 // ------------------------------------------------------------- direct args
@@ -60,13 +66,18 @@ fn missing_argument_with_no_default_is_an_error() {
     let decls = [decl("guidance", ArgType::Float)];
     assert_eq!(
         resolve(&decls, &BTreeMap::new()).unwrap_err(),
-        ArgError::Missing { name: "guidance".into() }
+        ArgError::Missing {
+            name: "guidance".into()
+        }
     );
 }
 
 #[test]
 fn unknown_argument_is_rejected_and_lists_what_is_declared() {
-    let decls = [with_default("temperature", 0.8), with_default("guidance", 1.0)];
+    let decls = [
+        with_default("temperature", 0.8),
+        with_default("guidance", 1.0),
+    ];
     let err = resolve(&decls, &supplied(&[("tempreature", 0.5)])).unwrap_err();
 
     // The typo case is the common one, so the message must be actionable.
@@ -81,24 +92,37 @@ fn unknown_argument_is_rejected_and_lists_what_is_declared() {
 fn out_of_range_is_rejected_at_the_boundary() {
     let decls = [ranged(with_default("temperature", 0.8), 0.0, 4.0)];
 
-    assert!(resolve(&decls, &supplied(&[("temperature", 4.0)])).is_ok(), "range is inclusive");
+    assert!(
+        resolve(&decls, &supplied(&[("temperature", 4.0)])).is_ok(),
+        "range is inclusive"
+    );
     assert_eq!(
         resolve(&decls, &supplied(&[("temperature", 4.1)])).unwrap_err(),
-        ArgError::OutOfRange { name: "temperature".into(), value: 4.1, min: 0.0, max: 4.0 }
+        ArgError::OutOfRange {
+            name: "temperature".into(),
+            value: 4.1,
+            min: 0.0,
+            max: 4.0
+        }
     );
 }
 
 #[test]
 fn declared_types_are_enforced() {
-    let ints = [ArgumentDecl { default: Some(ArgValue::Int(4)), ..decl("top_k", ArgType::Int) }];
+    let ints = [ArgumentDecl {
+        default: Some(ArgValue::Int(4)),
+        ..decl("top_k", ArgType::Int)
+    }];
     assert!(resolve(&ints, &supplied(&[("top_k", 40.0)])).is_ok());
     assert!(matches!(
         resolve(&ints, &supplied(&[("top_k", 40.5)])).unwrap_err(),
         ArgError::NotAnInteger { .. }
     ));
 
-    let bools =
-        [ArgumentDecl { default: Some(ArgValue::Bool(true)), ..decl("greedy", ArgType::Bool) }];
+    let bools = [ArgumentDecl {
+        default: Some(ArgValue::Bool(true)),
+        ..decl("greedy", ArgType::Bool)
+    }];
     assert!(resolve(&bools, &supplied(&[("greedy", 0.0)])).is_ok());
     assert!(matches!(
         resolve(&bools, &supplied(&[("greedy", 2.0)])).unwrap_err(),
@@ -113,7 +137,10 @@ fn declared_types_are_enforced() {
 /// "power" needs only division -- no exponentiation in the grammar.
 #[test]
 fn power_knob_maps_to_temperature_by_plain_division() {
-    let decls = [with_default("power", 1.5), derived("temperature", "1 / power")];
+    let decls = [
+        with_default("power", 1.5),
+        derived("temperature", "1 / power"),
+    ];
 
     let got = resolve(&decls, &BTreeMap::new()).unwrap();
     assert!((got["temperature"] - 1.0 / 1.5).abs() < 1e-12);
@@ -125,7 +152,11 @@ fn power_knob_maps_to_temperature_by_plain_division() {
 #[test]
 fn derived_arguments_resolve_in_dependency_order_regardless_of_declaration_order() {
     // `c` is declared before the `b` it depends on, which in turn depends on `a`.
-    let decls = [derived("c", "b * 2"), derived("b", "a + 1"), with_default("a", 3.0)];
+    let decls = [
+        derived("c", "b * 2"),
+        derived("b", "a + 1"),
+        with_default("a", 3.0),
+    ];
 
     let got = resolve(&decls, &BTreeMap::new()).unwrap();
     assert_eq!(got["a"], 3.0);
@@ -135,17 +166,28 @@ fn derived_arguments_resolve_in_dependency_order_regardless_of_declaration_order
 
 #[test]
 fn clamping_composes_through_a_derived_argument() {
-    let decls = [with_default("raw", 9.0), derived("clamped", "min(max(raw, 0), 1)")];
+    let decls = [
+        with_default("raw", 9.0),
+        derived("clamped", "min(max(raw, 0), 1)"),
+    ];
     assert_eq!(resolve(&decls, &BTreeMap::new()).unwrap()["clamped"], 1.0);
-    assert_eq!(resolve(&decls, &supplied(&[("raw", -5.0)])).unwrap()["clamped"], 0.0);
+    assert_eq!(
+        resolve(&decls, &supplied(&[("raw", -5.0)])).unwrap()["clamped"],
+        0.0
+    );
 }
 
 #[test]
 fn a_derived_argument_cannot_be_supplied() {
-    let decls = [with_default("power", 1.5), derived("temperature", "1 / power")];
+    let decls = [
+        with_default("power", 1.5),
+        derived("temperature", "1 / power"),
+    ];
     assert_eq!(
         resolve(&decls, &supplied(&[("temperature", 0.7)])).unwrap_err(),
-        ArgError::SuppliedDerived { name: "temperature".into() }
+        ArgError::SuppliedDerived {
+            name: "temperature".into()
+        }
     );
 }
 
@@ -159,24 +201,42 @@ fn a_derived_argument_cannot_also_declare_a_default() {
     }];
     assert_eq!(
         resolve(&decls, &BTreeMap::new()).unwrap_err(),
-        ArgError::DerivedWithDefault { name: "temperature".into() }
+        ArgError::DerivedWithDefault {
+            name: "temperature".into()
+        }
     );
 }
 
 #[test]
 fn derived_cycles_are_detected_and_the_loop_is_named() {
-    let decls = [derived("a", "b + 1"), derived("b", "c + 1"), derived("c", "a + 1")];
+    let decls = [
+        derived("a", "b + 1"),
+        derived("b", "c + 1"),
+        derived("c", "a + 1"),
+    ];
     let err = resolve(&decls, &BTreeMap::new()).unwrap_err();
 
-    let ArgError::Cycle { cycle } = &err else { panic!("expected Cycle, got {err:?}") };
-    assert_eq!(cycle.first(), cycle.last(), "cycle should close on itself: {cycle:?}");
-    assert!(cycle.len() >= 4, "cycle should name all participants: {cycle:?}");
+    let ArgError::Cycle { cycle } = &err else {
+        panic!("expected Cycle, got {err:?}")
+    };
+    assert_eq!(
+        cycle.first(),
+        cycle.last(),
+        "cycle should close on itself: {cycle:?}"
+    );
+    assert!(
+        cycle.len() >= 4,
+        "cycle should name all participants: {cycle:?}"
+    );
 }
 
 #[test]
 fn a_self_referential_derived_argument_is_a_cycle() {
     let decls = [derived("a", "a + 1")];
-    assert!(matches!(resolve(&decls, &BTreeMap::new()).unwrap_err(), ArgError::Cycle { .. }));
+    assert!(matches!(
+        resolve(&decls, &BTreeMap::new()).unwrap_err(),
+        ArgError::Cycle { .. }
+    ));
 }
 
 #[test]
@@ -195,14 +255,20 @@ fn derived_reference_to_an_undeclared_argument_is_an_error() {
 fn derived_evaluation_failure_surfaces_as_a_request_error_not_a_value() {
     // Totality again: division by zero cannot become an infinity that then
     // silently drives a node parameter.
-    let decls = [with_default("denominator", 0.0), derived("ratio", "1 / denominator")];
+    let decls = [
+        with_default("denominator", 0.0),
+        derived("ratio", "1 / denominator"),
+    ];
     let err = resolve(&decls, &BTreeMap::new()).unwrap_err();
     assert!(matches!(err, ArgError::DerivedEval { .. }), "got {err:?}");
 }
 
 #[test]
 fn a_derived_argument_is_range_checked_like_any_other() {
-    let decls = [with_default("power", 0.1), ranged(derived("temperature", "1 / power"), 0.0, 4.0)];
+    let decls = [
+        with_default("power", 0.1),
+        ranged(derived("temperature", "1 / power"), 0.0, 4.0),
+    ];
     // 1/0.1 == 10, outside [0, 4].
     assert!(matches!(
         resolve(&decls, &BTreeMap::new()).unwrap_err(),
@@ -214,7 +280,11 @@ fn a_derived_argument_is_range_checked_like_any_other() {
 fn resolution_returns_every_declared_argument() {
     // The resolved map is echoed in the API response (section 6.2), so it must
     // be complete -- a logged completion has to be re-derivable from it.
-    let decls = [with_default("a", 1.0), with_default("b", 2.0), derived("c", "a + b")];
+    let decls = [
+        with_default("a", 1.0),
+        with_default("b", 2.0),
+        derived("c", "a + b"),
+    ];
     let got = resolve(&decls, &BTreeMap::new()).unwrap();
     assert_eq!(got.len(), 3);
     assert_eq!(got["c"], 3.0);
