@@ -44,12 +44,43 @@ pub enum ParamType {
     Int { default: i64, range: Range },
     Bool { default: bool },
     Choice { default: &'static str, variants: &'static [&'static str] },
+    /// Names something the *workflow* declares -- an input, an output, or an
+    /// argument.
+    ///
+    /// Distinct from [`Choice`](ParamType::Choice) because the valid set is not
+    /// fixed by the node type: an `Output` node binds one of whatever outputs
+    /// the workflow around it happens to declare. Narrowing therefore happens
+    /// against the document, at load, rather than against a `&'static` list.
+    Reference { space: NameSpace },
+}
+
+/// Which of a workflow's declaration lists a [`Reference`](ParamType::Reference)
+/// parameter names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NameSpace {
+    Input,
+    Output,
+    Argument,
+}
+
+impl NameSpace {
+    pub fn describe(self) -> &'static str {
+        match self {
+            NameSpace::Input => "input",
+            NameSpace::Output => "output",
+            NameSpace::Argument => "argument",
+        }
+    }
 }
 
 impl ParamType {
     /// Whether a connected `scalar`/`bool` edge may drive this parameter.
+    ///
+    /// Only the numeric kinds. A variant and a declared name are both
+    /// structural: no signal type carries either, so both are fixed when the
+    /// node is constructed.
     pub fn is_dynamic(self) -> bool {
-        !matches!(self, ParamType::Choice { .. })
+        matches!(self, ParamType::Float { .. } | ParamType::Int { .. } | ParamType::Bool { .. })
     }
 
     /// The declared default as the number a dynamic parameter resolves to.
@@ -59,7 +90,7 @@ impl ParamType {
             ParamType::Float { default, .. } => Some(default),
             ParamType::Int { default, .. } => Some(default as f64),
             ParamType::Bool { default } => Some(if default { 1.0 } else { 0.0 }),
-            ParamType::Choice { .. } => None,
+            ParamType::Choice { .. } | ParamType::Reference { .. } => None,
         }
     }
 }
@@ -121,7 +152,7 @@ impl ParamSpec {
                     Err(ParamError::NotABool { value })
                 }
             }
-            ParamType::Choice { .. } => Err(ParamError::NotDynamic),
+            ParamType::Choice { .. } | ParamType::Reference { .. } => Err(ParamError::NotDynamic),
         }
     }
 }
@@ -234,20 +265,34 @@ pub enum BindingError {
     #[error("expected one of its declared variants ({variants}), got {found}")]
     NotAVariant { found: String, variants: String },
 
+    #[error("expected the name of a declared {space}, got {found}")]
+    NotAName { space: &'static str, found: String },
+
+    #[error("this workflow declares no {space} named {name:?}; it declares: {declared}")]
+    UnknownName { space: &'static str, name: String, declared: String },
+
+    #[error("this parameter names a declared {space}, so it must be bound; nothing binds it")]
+    ReferenceUnbound { space: &'static str },
+
     #[error("{variant:?} is not one of its declared variants ({variants})")]
     UnknownVariant { variant: String, variants: String },
 
     #[error("expected a number, got the text {text:?}; only a choice parameter takes text")]
     NotANumber { text: String },
 
-    #[error("a choice parameter cannot come from an argument, because arguments are numeric")]
-    ChoiceFromArgument,
+    #[error("a {kind} parameter cannot come from an argument, because arguments are numeric")]
+    StructuralFromArgument { kind: &'static str },
 
     #[error("{0}")]
     Value(#[from] ParamError),
 
     #[error("argument {argument:?} is not declared by this workflow; it declares: {declared}")]
     UnknownArgument { argument: String, declared: String },
+
+    #[error(
+        "the child declares argument {argument:?} with no default, so the parent must bind it"
+    )]
+    ChildArgumentUnbound { argument: String },
 
     #[error(
         "argument {argument:?} ranges over [{argument_min}, {argument_max}], wider than the \
@@ -265,12 +310,15 @@ pub enum BindingError {
 
 /// A literal that has been checked against the parameter it binds.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub enum NarrowedLiteral {
+pub enum NarrowedLiteral<'a> {
     Number(f64),
     /// Borrowed from the *declaration*, not from the workflow text, so every
     /// later comparison is against a value that provably came from the closed
     /// set.
     Variant(&'static str),
+    /// Text that is syntactically a name. Whether the workflow declares it is
+    /// checked by the loader, which is the only place that knows.
+    Reference(&'a str, NameSpace),
 }
 
 impl ParamSpec {
@@ -278,13 +326,24 @@ impl ParamSpec {
     pub fn range(&self) -> Option<Range> {
         match self.ty {
             ParamType::Float { range, .. } | ParamType::Int { range, .. } => Some(range),
-            ParamType::Bool { .. } | ParamType::Choice { .. } => None,
+            ParamType::Bool { .. } | ParamType::Choice { .. } | ParamType::Reference { .. } => {
+                None
+            }
         }
     }
 
     /// Narrows a literal to this parameter's declared type.
-    pub fn narrow(&self, value: &LiteralValue) -> Result<NarrowedLiteral, BindingError> {
+    pub fn narrow<'a>(&self, value: &'a LiteralValue) -> Result<NarrowedLiteral<'a>, BindingError> {
         match self.ty {
+            ParamType::Reference { space } => {
+                let Some(text) = value.as_text() else {
+                    return Err(BindingError::NotAName {
+                        space: space.describe(),
+                        found: value.describe(),
+                    });
+                };
+                Ok(NarrowedLiteral::Reference(text, space))
+            }
             ParamType::Choice { variants, .. } => {
                 let Some(text) = value.as_text() else {
                     return Err(BindingError::NotAVariant {

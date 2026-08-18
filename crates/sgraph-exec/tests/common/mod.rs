@@ -19,8 +19,8 @@
 use rand::RngCore;
 use sgraph_exec::{
     Contract, CostClass, EvalCtx, EvalError, Node, NodeConfig, NodeCtx, NodeDeclaration,
-    NodeRegistry, NodeRole, NodeState, Outputs, ParamSpec, ParamType, PortSpec, Ports, Signal,
-    SignalPool, TokenId,
+    NameSpace, NodeRegistry, NodeRole, NodeState, Outputs, ParamSpec, ParamType, PortSpec, Ports,
+    Signal, SignalPool, TokenId,
 };
 use sgraph_format::{Range, SignalKind};
 
@@ -36,7 +36,10 @@ pub fn registry() -> NodeRegistry {
         .register(&SAMPLE)
         .register(&OUTPUT)
         .register(&MULTI_TOKEN)
-        .register(&ACCEPT_ONE);
+        .register(&ACCEPT_ONE)
+        .register(&INPUT)
+        .register(&DIST_OUTPUT)
+        .register(&SPLIT);
     registry
 }
 
@@ -272,6 +275,51 @@ impl Node for RequireNonEmpty {
     }
 }
 
+/// Explicit `dist` fan-out (section 4.2). Two copies, so the cost is a node on
+/// the canvas rather than something the runtime does silently.
+pub static SPLIT: NodeDeclaration = NodeDeclaration {
+    type_name: "TestSplit",
+    summary: "Copies a dist so it can feed two consumers.",
+    role: NodeRole::Ordinary,
+    contract: Contract::PURE,
+    cost_class: CostClass::Copy,
+    params: &[],
+    factory: |_| Ok(Box::new(Split)),
+};
+
+static SPLIT_PORTS: Ports = Ports::fixed(
+    &[PortSpec::new("dist", SignalKind::Dist, "Candidates to copy.")],
+    &[
+        PortSpec::new("a", SignalKind::Dist, "The first copy."),
+        PortSpec::new("b", SignalKind::Dist, "The second copy."),
+    ],
+);
+
+struct Split;
+
+impl Node for Split {
+    fn declaration(&self) -> &'static NodeDeclaration {
+        &SPLIT
+    }
+
+    fn ports(&self) -> &Ports {
+        &SPLIT_PORTS
+    }
+
+    fn apply(
+        &self,
+        _ctx: &mut EvalCtx<'_>,
+        pool: &mut SignalPool,
+        inputs: &[Signal],
+        outputs: &mut Outputs<'_>,
+    ) -> Result<(), EvalError> {
+        let source = inputs[0].expect_dist();
+        outputs.emit(Signal::Dist(pool.copy_dist(source)));
+        outputs.emit(Signal::Dist(source));
+        Ok(())
+    }
+}
+
 // ------------------------------------------------------- misbehaving nodes
 
 /// Emits nothing, though it declares an output port. D11 says every edge
@@ -486,9 +534,81 @@ pub static OUTPUT: NodeDeclaration = NodeDeclaration {
     role: NodeRole::Output,
     contract: Contract::PURE,
     cost_class: CostClass::Free,
-    params: &[],
+    params: &[ParamSpec {
+        name: "port",
+        ty: ParamType::Reference { space: NameSpace::Output },
+        description: "Which declared output this binds.",
+    }],
     factory: |_| Ok(Box::new(Output)),
 };
+
+/// A child's `dist` output. Same role; a separate fixture only because a port
+/// carries one signal type and these tests need both.
+pub static DIST_OUTPUT: NodeDeclaration = NodeDeclaration {
+    type_name: "TestDistOutput",
+    summary: "Binds a dist to the workflow's declared output.",
+    role: NodeRole::Output,
+    contract: Contract::PURE,
+    cost_class: CostClass::Free,
+    params: &[ParamSpec {
+        name: "port",
+        ty: ParamType::Reference { space: NameSpace::Output },
+        description: "Which declared output this binds.",
+    }],
+    factory: |_| Ok(Box::new(DistBoundary { ports: &DIST_OUT_PORTS })),
+};
+
+/// Surfaces a declared workflow input as a signal. Absent from root workflows,
+/// which declare no inputs.
+pub static INPUT: NodeDeclaration = NodeDeclaration {
+    type_name: "TestInput",
+    summary: "Surfaces a declared workflow input.",
+    role: NodeRole::Input,
+    contract: Contract::PURE,
+    cost_class: CostClass::Free,
+    params: &[ParamSpec {
+        name: "port",
+        ty: ParamType::Reference { space: NameSpace::Input },
+        description: "Which declared input this surfaces.",
+    }],
+    factory: |_| Ok(Box::new(DistBoundary { ports: &DIST_IN_PORTS })),
+};
+
+static DIST_OUT_PORTS: Ports =
+    Ports::fixed(&[PortSpec::new("in", SignalKind::Dist, "The signal to expose.")], &[]);
+
+static DIST_IN_PORTS: Ports =
+    Ports::fixed(&[], &[PortSpec::new("out", SignalKind::Dist, "The exposed signal.")]);
+
+/// Both boundary shapes. Spliced away during inlining, so `apply` runs only
+/// when such a node sits at the root, where it is the executor's commit point.
+struct DistBoundary {
+    ports: &'static Ports,
+}
+
+impl Node for DistBoundary {
+    fn declaration(&self) -> &'static NodeDeclaration {
+        if self.ports.outputs().is_empty() { &DIST_OUTPUT } else { &INPUT }
+    }
+
+    fn ports(&self) -> &Ports {
+        self.ports
+    }
+
+    fn apply(
+        &self,
+        _ctx: &mut EvalCtx<'_>,
+        pool: &mut SignalPool,
+        inputs: &[Signal],
+        outputs: &mut Outputs<'_>,
+    ) -> Result<(), EvalError> {
+        match inputs.first() {
+            Some(signal) => outputs.emit(*signal),
+            None => outputs.emit(Signal::Dist(pool.alloc_dist())),
+        }
+        Ok(())
+    }
+}
 
 static OUTPUT_PORTS: Ports = Ports::fixed(
     &[PortSpec::new("in", SignalKind::TokenSeq, "What the executor commits.")],

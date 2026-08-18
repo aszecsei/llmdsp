@@ -10,8 +10,8 @@ mod common;
 
 use common::registry;
 use sgraph_exec::{
-    BindingError, CompiledGraph, LoadError, NodeRegistry, ParamBinding, ParamPlan, PortSource,
-    compile, compile_root, load, load_root,
+    BindingError, CompiledGraph, LoadError, NoSubgraphs, NodeRegistry, ParamBinding, ParamPlan,
+    PortSource, compile, compile_root, load, load_root,
 };
 use sgraph_format::{SignalKind, Workflow};
 
@@ -24,7 +24,7 @@ const STRAIGHT_CHAIN: &str = r#"{
     { "id": "src",   "type": "TestLogits" },
     { "id": "scale", "type": "TestScale" },
     { "id": "pick",  "type": "TestSample" },
-    { "id": "out",   "type": "TestOutput" }
+    { "id": "out",   "type": "TestOutput", "params": { "port": { "value": "out" } } }
   ],
   "edges": [
     { "from": { "node": "src",   "port": "dist" },  "to": { "node": "scale", "port": "dist" } },
@@ -38,17 +38,17 @@ fn parse(source: &str) -> Workflow {
 }
 
 fn compile_ok(source: &str) -> CompiledGraph {
-    compile_root(&parse(source), &registry()).expect("workflow should compile")
+    compile_root(&parse(source), &registry(), &NoSubgraphs).expect("workflow should compile")
 }
 
 /// Every reason the workflow will not run.
 fn errors(source: &str) -> Vec<LoadError> {
-    compile_root(&parse(source), &registry()).expect_err("workflow should be rejected")
+    compile_root(&parse(source), &registry(), &NoSubgraphs).expect_err("workflow should be rejected")
 }
 
 /// As above, without the root conformance profile.
 fn only_embeddable_error(source: &str) -> LoadError {
-    let mut found = compile(&parse(source), &registry()).expect_err("should be rejected");
+    let mut found = compile(&parse(source), &registry(), &NoSubgraphs).expect_err("should be rejected");
     assert_eq!(found.len(), 1, "expected exactly one diagnostic, got {found:#?}");
     found.remove(0)
 }
@@ -86,7 +86,7 @@ fn nodes_are_stored_in_evaluation_order_however_the_file_lists_them() {
       "schema_version": 1,
       "outputs": [ { "name": "out", "type": "token_seq" } ],
       "nodes": [
-        { "id": "out",   "type": "TestOutput" },
+        { "id": "out",   "type": "TestOutput", "params": { "port": { "value": "out" } } },
         { "id": "pick",  "type": "TestSample" },
         { "id": "scale", "type": "TestScale" },
         { "id": "src",   "type": "TestLogits" }
@@ -156,7 +156,7 @@ fn an_edge_carrying_the_wrong_signal_type_is_rejected_with_both_types() {
       "outputs": [ { "name": "out", "type": "token_seq" } ],
       "nodes": [
         { "id": "src", "type": "TestLogits" },
-        { "id": "out", "type": "TestOutput" }
+        { "id": "out", "type": "TestOutput", "params": { "port": { "value": "out" } } }
       ],
       "edges": [
         { "from": { "node": "src", "port": "dist" }, "to": { "node": "out", "port": "in" } }
@@ -208,7 +208,7 @@ fn an_unknown_port_names_the_ports_the_node_actually_has() {
       "outputs": [ { "name": "out", "type": "token_seq" } ],
       "nodes": [
         { "id": "src", "type": "TestLogits" },
-        { "id": "out", "type": "TestOutput" }
+        { "id": "out", "type": "TestOutput", "params": { "port": { "value": "out" } } }
       ],
       "edges": [
         { "from": { "node": "src", "port": "logits" }, "to": { "node": "out", "port": "in" } }
@@ -242,7 +242,7 @@ fn an_unconnected_input_port_is_rejected_because_there_is_no_absent_signal() {
       "outputs": [ { "name": "out", "type": "token_seq" } ],
       "nodes": [
         { "id": "src", "type": "TestLogits" },
-        { "id": "out", "type": "TestOutput" }
+        { "id": "out", "type": "TestOutput", "params": { "port": { "value": "out" } } }
       ],
       "edges": []
     }"#;
@@ -261,7 +261,7 @@ fn a_port_fed_by_two_edges_is_rejected() {
         { "id": "src",  "type": "TestLogits" },
         { "id": "one",  "type": "TestSample" },
         { "id": "two",  "type": "TestMultiToken" },
-        { "id": "out",  "type": "TestOutput" }
+        { "id": "out",  "type": "TestOutput", "params": { "port": { "value": "out" } } }
       ],
       "edges": [
         { "from": { "node": "src", "port": "dist" },   "to": { "node": "one", "port": "dist" } },
@@ -287,7 +287,7 @@ fn a_dist_may_not_fan_out_without_an_explicit_split() {
         { "id": "src",  "type": "TestLogits" },
         { "id": "a",    "type": "TestSample" },
         { "id": "b",    "type": "TestScale" },
-        { "id": "out",  "type": "TestOutput" }
+        { "id": "out",  "type": "TestOutput", "params": { "port": { "value": "out" } } }
       ],
       "edges": [
         { "from": { "node": "src", "port": "dist" },  "to": { "node": "a", "port": "dist" } },
@@ -315,7 +315,7 @@ fn an_edge_may_terminate_at_a_dynamic_parameter() {
         { "id": "knob",  "type": "TestRoll" },
         { "id": "scale", "type": "TestScale" },
         { "id": "pick",  "type": "TestSample" },
-        { "id": "out",   "type": "TestOutput" }
+        { "id": "out",   "type": "TestOutput", "params": { "port": { "value": "out" } } }
       ],
       "edges": [
         { "from": { "node": "src",   "port": "dist" },  "to": { "node": "scale", "port": "dist" } },
@@ -346,7 +346,7 @@ fn a_parameter_cannot_be_driven_by_a_dist() {
         { "id": "src",   "type": "TestLogits" },
         { "id": "scale", "type": "TestScale" },
         { "id": "pick",  "type": "TestSample" },
-        { "id": "out",   "type": "TestOutput" }
+        { "id": "out",   "type": "TestOutput", "params": { "port": { "value": "out" } } }
       ],
       "edges": [
         { "from": { "node": "src",   "port": "dist" },  "to": { "node": "scale", "port": "factor" } },
@@ -379,7 +379,7 @@ fn a_structural_parameter_is_not_a_wiring_target() {
         { "id": "knob", "type": "TestRoll" },
         { "id": "gate", "type": "TestRequireNonEmpty" },
         { "id": "pick", "type": "TestSample" },
-        { "id": "out",  "type": "TestOutput" }
+        { "id": "out",  "type": "TestOutput", "params": { "port": { "value": "out" } } }
       ],
       "edges": [
         { "from": { "node": "src",  "port": "dist" },  "to": { "node": "gate", "port": "dist" } },
@@ -417,7 +417,7 @@ fn a_cycle_on_the_dist_path_is_reported_with_every_node_in_the_loop() {
         { "from": { "node": "b", "port": "dist" }, "to": { "node": "a", "port": "dist" } }
       ]
     }"#;
-    let mut found = compile(&parse(source), &registry()).expect_err("a loop");
+    let mut found = compile(&parse(source), &registry(), &NoSubgraphs).expect_err("a loop");
     assert_eq!(found.len(), 1, "{found:#?}");
     let LoadError::Cycle { cycle } = found.remove(0) else {
         panic!("expected a cycle error");
@@ -441,7 +441,7 @@ fn two_stochastic_nodes_that_would_share_a_stream_are_rejected() {
         { "id": "src",  "type": "TestLogits" },
         { "id": "one",  "uid": "9f1c4d2e-0000-4000-8000-000000000001", "type": "TestSample" },
         { "id": "two",  "uid": "9f1c4d2e-0000-4000-8000-000000000001", "type": "TestRoll" },
-        { "id": "out",  "type": "TestOutput" }
+        { "id": "out",  "type": "TestOutput", "params": { "port": { "value": "out" } } }
       ],
       "edges": [
         { "from": { "node": "src", "port": "dist" },  "to": { "node": "one", "port": "dist" } },
@@ -466,7 +466,7 @@ fn deterministic_nodes_sharing_an_identity_are_left_alone() {
         { "id": "a",   "uid": "9f1c4d2e-0000-4000-8000-00000000000a", "type": "TestScale" },
         { "id": "b",   "uid": "9f1c4d2e-0000-4000-8000-00000000000a", "type": "TestScale" },
         { "id": "pick", "type": "TestSample" },
-        { "id": "out", "type": "TestOutput" }
+        { "id": "out", "type": "TestOutput", "params": { "port": { "value": "out" } } }
       ],
       "edges": [
         { "from": { "node": "src",  "port": "dist" },  "to": { "node": "a",    "port": "dist" } },
@@ -524,7 +524,7 @@ fn a_root_workflow_needs_a_logits_source() {
       "outputs": [ { "name": "out", "type": "token_seq" } ],
       "nodes": [
         { "id": "many", "type": "TestMultiToken" },
-        { "id": "out",  "type": "TestOutput" }
+        { "id": "out",  "type": "TestOutput", "params": { "port": { "value": "out" } } }
       ],
       "edges": [
         { "from": { "node": "many", "port": "tokens" }, "to": { "node": "out", "port": "in" } }
@@ -548,11 +548,11 @@ fn a_workflow_that_is_not_root_conforming_is_still_a_valid_subgraph() {
       "edges": []
     }"#;
     let workflow = parse(source);
-    assert!(compile_root(&workflow, &registry()).is_err());
+    assert!(compile_root(&workflow, &registry(), &NoSubgraphs).is_err());
 
     // ...but only because of its interface. Its wiring still has to be sound:
     // `one.token` is unconnected here.
-    let embedded = compile(&workflow, &registry()).expect_err("wiring is still unsound");
+    let embedded = compile(&workflow, &registry(), &NoSubgraphs).expect_err("wiring is still unsound");
     assert!(
         embedded.iter().any(|e| matches!(e, LoadError::PortNotConnected { .. })),
         "{embedded:#?}"
@@ -607,9 +607,9 @@ fn a_future_schema_version_is_refused_before_anything_else_is_examined() {
 }
 
 #[test]
-fn a_subgraph_reference_is_refused_with_a_message_that_says_why() {
-    // Temporary: inlining is the next piece of load-time work. The message says
-    // so rather than reading as "subgraphs are unsupported".
+fn a_subgraph_reference_that_nothing_resolves_is_fatal() {
+    // Part of the graph is simply missing, so nothing downstream is
+    // trustworthy and the one message is the honest answer.
     let source = r#"{
       "schema_version": 1,
       "outputs": [ { "name": "out", "type": "token_seq" } ],
@@ -619,16 +619,16 @@ fn a_subgraph_reference_is_refused_with_a_message_that_says_why() {
       ],
       "edges": []
     }"#;
-    assert_eq!(
-        only_error(source),
-        LoadError::SubgraphNotInlined { id: "loop_a".to_string() }
-    );
+    let found = errors(source);
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert!(found[0].is_fatal());
+    assert!(matches!(found[0], LoadError::SubgraphNotFound { .. }), "{found:#?}");
 }
 
 #[test]
 fn an_empty_registry_reports_that_it_has_nothing_rather_than_a_bare_miss() {
     let workflow = parse(STRAIGHT_CHAIN);
-    let found = compile_root(&workflow, &NodeRegistry::new()).expect_err("nothing is registered");
+    let found = compile_root(&workflow, &NodeRegistry::new(), &NoSubgraphs).expect_err("nothing is registered");
     assert_eq!(found.len(), 1, "an unbuildable node is fatal: {found:#?}");
     assert!(
         found[0].to_string().contains("no node types are registered"),
@@ -653,7 +653,7 @@ const THREE_PROBLEMS: &str = r#"{
     { "id": "one",  "uid": "9f1c4d2e-0000-4000-8000-000000000001", "type": "TestRoll" },
     { "id": "two",  "uid": "9f1c4d2e-0000-4000-8000-000000000001", "type": "TestRoll" },
     { "id": "gate", "type": "TestRequireNonEmpty" },
-    { "id": "out",  "type": "TestOutput" }
+    { "id": "out",  "type": "TestOutput", "params": { "port": { "value": "out" } } }
   ],
   "edges": [
     { "from": { "node": "src", "port": "dist" },  "to": { "node": "out", "port": "in" } }
@@ -685,7 +685,7 @@ fn a_workflow_with_non_fatal_problems_still_loads() {
     // The distinction the whole model turns on: these stop it running, not
     // reading. The Canvas has to be able to open a graph mid-edit and show the
     // faults rather than refuse the file.
-    let loaded = load_root(&parse(THREE_PROBLEMS), &registry()).expect("nothing fatal here");
+    let loaded = load_root(&parse(THREE_PROBLEMS), &registry(), &NoSubgraphs).expect("nothing fatal here");
     assert!(!loaded.is_runnable());
     assert_eq!(loaded.nodes().len(), 5);
     assert_eq!(loaded.nodes()[0].id(), "src");
@@ -697,7 +697,7 @@ fn a_workflow_with_non_fatal_problems_still_loads() {
 
 #[test]
 fn a_clean_workflow_loads_with_nothing_to_report() {
-    let loaded = load_root(&parse(STRAIGHT_CHAIN), &registry()).expect("valid");
+    let loaded = load_root(&parse(STRAIGHT_CHAIN), &registry(), &NoSubgraphs).expect("valid");
     assert!(loaded.is_runnable());
     assert!(loaded.errors().is_empty());
     assert_eq!(loaded.into_runnable().expect("runnable").len(), 4);
@@ -714,13 +714,13 @@ fn a_fatal_error_stops_the_load_and_is_reported_alone() {
       "nodes": [
         { "id": "src", "type": "TestLogits" },
         { "id": "src", "type": "TestLogits" },
-        { "id": "out", "type": "TestOutput" }
+        { "id": "out", "type": "TestOutput", "params": { "port": { "value": "out" } } }
       ],
       "edges": [
         { "from": { "node": "ghost", "port": "x" }, "to": { "node": "out", "port": "in" } }
       ]
     }"#;
-    let fatal = load_root(&parse(source), &registry()).expect_err("duplicate ids are fatal");
+    let fatal = load_root(&parse(source), &registry(), &NoSubgraphs).expect_err("duplicate ids are fatal");
     assert!(fatal.is_fatal());
     assert_eq!(fatal, LoadError::DuplicateNodeId { id: "src".to_string() });
 
@@ -739,7 +739,7 @@ fn a_rejected_edge_does_not_also_report_its_target_as_unconnected() {
       "outputs": [ { "name": "out", "type": "token_seq" } ],
       "nodes": [
         { "id": "src", "type": "TestLogits" },
-        { "id": "out", "type": "TestOutput" }
+        { "id": "out", "type": "TestOutput", "params": { "port": { "value": "out" } } }
       ],
       "edges": [
         { "from": { "node": "src", "port": "dist" }, "to": { "node": "out", "port": "in" } }
@@ -770,7 +770,7 @@ fn independent_cycles_are_each_reported() {
         { "from": { "node": "d", "port": "dist" }, "to": { "node": "c", "port": "dist" } }
       ]
     }"#;
-    let found = compile(&parse(source), &registry()).expect_err("two loops");
+    let found = compile(&parse(source), &registry(), &NoSubgraphs).expect_err("two loops");
     let cycles: Vec<&LoadError> =
         found.iter().filter(|e| matches!(e, LoadError::Cycle { .. })).collect();
     assert_eq!(cycles.len(), 2, "{found:#?}");
@@ -804,12 +804,12 @@ fn a_workflow_that_only_fails_conformance_still_loads_as_a_subgraph() {
       "nodes": [ { "id": "scale", "type": "TestScale" } ],
       "edges": []
     }"#;
-    let as_root = load_root(&parse(source), &registry()).expect("nothing fatal");
+    let as_root = load_root(&parse(source), &registry(), &NoSubgraphs).expect("nothing fatal");
     assert!(!as_root.is_runnable());
 
     // As a subgraph its only remaining fault is the unconnected input, which
     // the child's own `inputs` will feed once inlining exists.
-    let embedded = load(&parse(source), &registry()).expect("nothing fatal");
+    let embedded = load(&parse(source), &registry(), &NoSubgraphs).expect("nothing fatal");
     assert_eq!(
         embedded.errors(),
         [LoadError::PortNotConnected { target: "scale.dist".to_string() }]
@@ -840,7 +840,7 @@ fn bound_chain(gate_params: &str, scale_params: &str) -> String {
         {{ "id": "gate",  "type": "TestRequireNonEmpty"{gate_params} }},
         {{ "id": "scale", "type": "TestScale"{scale_params} }},
         {{ "id": "pick",  "type": "TestSample" }},
-        {{ "id": "out",   "type": "TestOutput" }}
+        {{ "id": "out",   "type": "TestOutput", "params": {{ "port": {{ "value": "out" }} }} }}
       ],
       "edges": [
         {{ "from": {{ "node": "src",   "port": "dist" }},  "to": {{ "node": "gate",  "port": "dist" }} }},
@@ -910,7 +910,7 @@ fn a_choice_cannot_be_bound_to_an_argument_because_arguments_are_numeric() {
     assert!(
         found.iter().any(|e| matches!(
             e,
-            LoadError::Binding { source: BindingError::ChoiceFromArgument, .. }
+            LoadError::Binding { source: BindingError::StructuralFromArgument { .. }, .. }
         )),
         "{found:#?}"
     );
@@ -1017,7 +1017,7 @@ fn an_edge_outranks_a_literal_written_alongside_it() {
         { "id": "knob",  "type": "TestRoll" },
         { "id": "scale", "type": "TestScale", "params": { "factor": { "value": 1.5 } } },
         { "id": "pick",  "type": "TestSample" },
-        { "id": "out",   "type": "TestOutput" }
+        { "id": "out",   "type": "TestOutput", "params": { "port": { "value": "out" } } }
       ],
       "edges": [
         { "from": { "node": "src",   "port": "dist" },  "to": { "node": "scale", "port": "dist" } },
@@ -1038,7 +1038,7 @@ fn a_rejected_binding_falls_back_to_the_default_so_the_rest_still_compiles() {
         r#", "params": { "on_empty": { "value": "keep_top_1" } }"#,
         r#", "params": { "factor": { "value": 99.0 } }"#,
     );
-    let loaded = load_root(&parse(&source), &registry()).expect("nothing fatal");
+    let loaded = load_root(&parse(&source), &registry(), &NoSubgraphs).expect("nothing fatal");
     assert_eq!(loaded.errors().len(), 2, "{:#?}", loaded.errors());
     assert_eq!(loaded.nodes().len(), 5, "the graph is still fully built");
 }

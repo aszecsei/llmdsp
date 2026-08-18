@@ -295,7 +295,9 @@ impl NodeDeclaration {
                 ParamType::Int { default, range } => {
                     check_default_in_range(type_name, spec.name, default as f64, range)
                 }
-                ParamType::Bool { .. } => {}
+                // A reference declares no default and no range: what it may
+                // name comes from the workflow, not from here.
+                ParamType::Bool { .. } | ParamType::Reference { .. } => {}
                 ParamType::Choice { default, variants } => {
                     assert!(
                         !variants.is_empty(),

@@ -34,11 +34,17 @@ pub struct NodeConfig<'a> {
     declaration: &'static NodeDeclaration,
     path: &'a InstancePath,
     choices: BTreeMap<&'static str, &'static str>,
+    references: BTreeMap<&'static str, String>,
 }
 
 impl<'a> NodeConfig<'a> {
     pub fn new(declaration: &'static NodeDeclaration, path: &'a InstancePath) -> Self {
-        Self { declaration, path, choices: BTreeMap::new() }
+        Self {
+            declaration,
+            path,
+            choices: BTreeMap::new(),
+            references: BTreeMap::new(),
+        }
     }
 
     pub fn declaration(&self) -> &'static NodeDeclaration {
@@ -68,7 +74,7 @@ impl<'a> NodeConfig<'a> {
                 self.fix_choice(spec.name, declared);
                 Ok(())
             }
-            NarrowedLiteral::Number(_) => {
+            NarrowedLiteral::Number(_) | NarrowedLiteral::Reference(..) => {
                 Err(BindingError::NotANumber { text: variant.to_string() })
             }
         }
@@ -79,6 +85,29 @@ impl<'a> NodeConfig<'a> {
     /// it from the declaration.
     pub fn fix_choice(&mut self, param: &'static str, variant: &'static str) {
         self.choices.insert(param, variant);
+    }
+
+    /// Stores the declared name a [`Reference`](crate::ParamType::Reference)
+    /// parameter binds. The loader has already checked the workflow declares
+    /// it, since only the loader can.
+    pub fn fix_reference(&mut self, param: &'static str, name: impl Into<String>) {
+        self.references.insert(param, name.into());
+    }
+
+    /// The declared name a reference parameter binds.
+    ///
+    /// Panics when nothing bound it: a reference has no default, so a node that
+    /// reaches construction without one means the loader let an unbound
+    /// reference through.
+    #[track_caller]
+    pub fn reference(&self, param: &str) -> &str {
+        self.references.get(param).map(String::as_str).unwrap_or_else(|| {
+            panic!(
+                "node type {} parameter {param:?} names a declared input, output, or argument, \
+                 but nothing bound it and a reference has no default",
+                self.declaration.type_name
+            )
+        })
     }
 
     /// The variant a choice parameter resolved to, as the typed enum its
