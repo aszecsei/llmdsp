@@ -38,11 +38,14 @@ impl Fixture {
 
         let counter_path = path("counter");
         let counter = common::build(&registry, "TestCounter", &counter_path);
-        let counter_index = state.insert(counter_path, counter.as_ref()).expect("fresh");
+        let counter_key = common::key_by_id(counter_path.as_str());
+        let counter_index =
+            state.insert(counter_path.clone(), &counter_key, counter.as_ref()).expect("fresh");
 
         let roll_path = path("roll");
         let roll = common::build(&registry, "TestRoll", &roll_path);
-        let roll_index = state.insert(roll_path, roll.as_ref()).expect("fresh");
+        let roll_key = common::key_by_id(roll_path.as_str());
+        let roll_index = state.insert(roll_path.clone(), &roll_key, roll.as_ref()).expect("fresh");
 
         Self {
             state,
@@ -97,8 +100,10 @@ fn state_is_keyed_by_instance_path_so_two_instances_do_not_share_it() {
     let left = InstancePath::root("loop_a").unwrap().child("counter").unwrap();
     let right = InstancePath::root("loop_b").unwrap().child("counter").unwrap();
     let node = common::build(&registry, "TestCounter", &left);
-    let left_index = state.insert(left.clone(), node.as_ref()).expect("fresh");
-    let right_index = state.insert(right.clone(), node.as_ref()).expect("fresh");
+    let left_key = common::key_by_id(left.as_str());
+    let right_key = common::key_by_id(right.as_str());
+    let left_index = state.insert(left.clone(), &left_key, node.as_ref()).expect("fresh");
+    let right_index = state.insert(right.clone(), &right_key, node.as_ref()).expect("fresh");
 
     state.accept(left_index, node.as_ref(), &[10, 11]);
     state.accept(right_index, node.as_ref(), &[20]);
@@ -134,9 +139,10 @@ fn two_nodes_cannot_claim_the_same_instance_path() {
     let path = path("counter");
     let node = common::build(&registry, "TestCounter", &path);
 
-    state.insert(path.clone(), node.as_ref()).expect("first claim");
+    let key = common::key_by_id(path.as_str());
+    state.insert(path.clone(), &key, node.as_ref()).expect("first claim");
     assert_eq!(
-        state.insert(path.clone(), node.as_ref()),
+        state.insert(path.clone(), &key, node.as_ref()),
         Err(StateError::DuplicatePath { path })
     );
 }
@@ -170,7 +176,7 @@ fn a_contract_that_disagrees_with_init_state_is_caught_when_the_node_is_register
         }
     }
 
-    RequestState::new(1).insert(path("liar"), &Liar).ok();
+    RequestState::new(1).insert(path("liar"), &common::key_by_id("liar"), &Liar).ok();
 }
 
 // ------------------------------------------------------------ accept fold
@@ -268,7 +274,9 @@ fn a_checkpoint_from_a_different_graph_is_refused() {
     let mut small = RequestState::new(1);
     let registry = registry();
     let node = common::build(&registry, "TestCounter", &path("counter"));
-    small.insert(path("counter"), node.as_ref()).expect("fresh");
+    small
+        .insert(path("counter"), &common::key_by_id("counter"), node.as_ref())
+        .expect("fresh");
 
     let mut large = Fixture::new(1);
     large.state.restore(&small.checkpoint());

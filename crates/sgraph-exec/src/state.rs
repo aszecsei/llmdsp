@@ -41,6 +41,7 @@ use crate::path::InstancePath;
 use crate::pool::SignalPool;
 use crate::rng::{StreamPosition, StreamRng};
 use crate::signal::{Signal, TokenId};
+use crate::stream_key::StreamKey;
 
 // -------------------------------------------------------------- node state
 
@@ -148,11 +149,18 @@ struct Slot {
     /// The state as constructed, kept so `reset` is the same operation as
     /// `restore` rather than a second code path that could disagree with it.
     initial: Option<Box<dyn NodeState>>,
-    rng: StreamRng,
+    /// `None` exactly when the node's contract declares it deterministic.
+    /// Keyed by [`StreamKey`], not by `path`, so that wrapping a region in a
+    /// subgraph leaves the stream where it was (section 8).
+    rng: Option<StreamRng>,
 }
 
-/// Everything one request mutates: node state and RNG streams, keyed by
-/// instance path (section 6.5).
+/// Everything one request mutates: node state and RNG streams.
+///
+/// The two are keyed differently, deliberately. State keys on instance path,
+/// because it is rebuilt from scratch every request and structural position is
+/// the right way to address it. Streams key on [`StreamKey`], because they must
+/// survive an edit that moves a node -- section 8's refactor-safety criterion.
 ///
 /// The node instances themselves are *not* here. They are immutable, shared, and
 /// owned by the compiled graph; this table is what a request owns exclusively.
@@ -179,12 +187,18 @@ impl RequestState {
         self.slots.is_empty()
     }
 
-    /// Registers a node instance and derives its RNG stream.
+    /// Registers a node instance, and derives its RNG stream if its contract
+    /// declares one.
     ///
     /// Called once per inlined node at load. The returned index is how the
     /// scheduler addresses the slot thereafter; [`index_of`](Self::index_of)
     /// recovers it from a path for diagnostics and probe addressing.
-    pub fn insert(&mut self, path: InstancePath, node: &dyn Node) -> Result<NodeIndex, StateError> {
+    pub fn insert(
+        &mut self,
+        path: InstancePath,
+        stream_key: &StreamKey,
+        node: &dyn Node,
+    ) -> Result<NodeIndex, StateError> {
         if self.by_path.contains_key(&path) {
             return Err(StateError::DuplicatePath { path });
         }
@@ -203,7 +217,10 @@ impl RequestState {
 
         let index = NodeIndex(self.slots.len());
         self.slots.push(Slot {
-            rng: StreamRng::derive(self.seed, &path),
+            rng: declaration
+                .contract
+                .is_stochastic
+                .then(|| StreamRng::derive(self.seed, stream_key)),
             initial: state.as_ref().map(|s| s.snapshot()),
             state,
             node_type: declaration.type_name,
@@ -230,7 +247,9 @@ impl RequestState {
                 (None, None) => {}
                 _ => unreachable!("a slot's state and its initial snapshot are created together"),
             }
-            slot.rng.rewind();
+            if let Some(rng) = &mut slot.rng {
+                rng.rewind();
+            }
         }
     }
 
@@ -249,7 +268,7 @@ impl RequestState {
                 .iter()
                 .map(|slot| SlotSnapshot {
                     state: slot.state.as_ref().map(|s| s.snapshot()),
-                    position: slot.rng.position(),
+                    position: slot.rng.as_ref().map(StreamRng::position),
                 })
                 .collect(),
         }
@@ -270,7 +289,9 @@ impl RequestState {
             if let (Some(state), Some(source)) = (&mut slot.state, &snapshot.state) {
                 state.restore_from(source.as_ref());
             }
-            slot.rng.seek(snapshot.position);
+            if let (Some(rng), Some(position)) = (&mut slot.rng, snapshot.position) {
+                rng.seek(position);
+            }
         }
     }
 
@@ -307,7 +328,12 @@ impl RequestState {
 
         outputs.clear();
         let mut ctx = EvalCtx::new(
-            NodeCtx::new(&slot.path, slot.node_type, slot.state.as_deref_mut(), &mut slot.rng),
+            NodeCtx::new(
+                &slot.path,
+                slot.node_type,
+                slot.state.as_deref_mut(),
+                slot.rng.as_mut(),
+            ),
             params,
         );
         let mut sink = Outputs::new(&slot.path, slot.node_type, ports.outputs(), outputs);
@@ -342,8 +368,12 @@ impl RequestState {
     #[track_caller]
     pub fn accept(&mut self, index: NodeIndex, node: &dyn Node, tokens: &[TokenId]) {
         let slot = Self::slot(&mut self.slots, index, node);
-        let mut ctx =
-            NodeCtx::new(&slot.path, slot.node_type, slot.state.as_deref_mut(), &mut slot.rng);
+        let mut ctx = NodeCtx::new(
+            &slot.path,
+            slot.node_type,
+            slot.state.as_deref_mut(),
+            slot.rng.as_mut(),
+        );
         for &token in tokens {
             node.accept(&mut ctx, token);
         }
@@ -368,7 +398,7 @@ impl RequestState {
 
 struct SlotSnapshot {
     state: Option<Box<dyn NodeState>>,
-    position: StreamPosition,
+    position: Option<StreamPosition>,
 }
 
 /// A rollback point for the whole graph: every node's state and every stream

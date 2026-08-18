@@ -1,13 +1,11 @@
 //! Per-instance RNG streams (section 6.5, "Seeding").
 //!
-//! One stream per node instance, derived from `(request_seed, instance_path)`.
+//! One stream per node instance, derived from `(request_seed, stream_key)`.
 //! Two properties follow from deriving rather than splitting sequentially:
 //!
-//! - **Adding a node elsewhere does not perturb an existing node's stream.**
-//!   Section 8's refactor-safety criterion -- extract a region into a subgraph,
-//!   embed it, get byte-identical output -- is exactly this property. A
+//! - **Adding a node elsewhere does not perturb an existing node's stream.** A
 //!   sequentially-split scheme would tie every stream to graph traversal order,
-//!   and extraction changes that order.
+//!   and almost any edit changes that order.
 //! - **A discarded speculation must not shift the committed trajectory.** Stream
 //!   position is part of checkpointed state, so a speculative branch that
 //!   consumed randomness rewinds with everything else.
@@ -20,7 +18,7 @@ use rand::{RngCore, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 use sha2::{Digest, Sha256};
 
-use crate::path::InstancePath;
+use crate::stream_key::StreamKey;
 
 /// Domain separation tag for stream derivation.
 ///
@@ -49,18 +47,17 @@ pub struct StreamRng {
 
 impl StreamRng {
     /// Derives this instance's stream. The hash is what decouples streams from
-    /// each other: flipping any bit of the seed or any byte of the path gives an
-    /// unrelated key, so no ordering relationship between instances survives.
-    pub fn derive(request_seed: u64, path: &InstancePath) -> Self {
+    /// each other: flipping any bit of the seed or any byte of the key gives an
+    /// unrelated result, so no ordering relationship between instances
+    /// survives.
+    pub fn derive(request_seed: u64, key: &StreamKey) -> Self {
         let mut hasher = Sha256::new();
         hasher.update(DERIVATION_DOMAIN);
-        // The seed is fixed-width and the path is length-prefixed, so the
-        // concatenation is injective: no (seed, path) pair can produce the same
-        // byte string as another, and appending a field later cannot alias
-        // either.
+        // The seed is fixed-width and the key self-delimits every field it
+        // carries, so the concatenation is injective: no (seed, key) pair can
+        // produce the same byte string as another.
         hasher.update(request_seed.to_le_bytes());
-        hasher.update((path.as_str().len() as u64).to_le_bytes());
-        hasher.update(path.as_str().as_bytes());
+        hasher.update(key.encode());
         let seed: [u8; 32] = hasher.finalize().into();
 
         Self { inner: ChaCha8Rng::from_seed(seed) }

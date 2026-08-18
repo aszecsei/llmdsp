@@ -10,6 +10,7 @@ pub mod registry;
 pub mod rng;
 pub mod signal;
 pub mod state;
+pub mod stream_key;
 
 pub use node::{
     Contract, CostClass, EvalCtx, EvalError, Node, NodeCtx, NodeDeclaration, NodeFactory, Outputs,
@@ -20,6 +21,7 @@ pub use path::{InstancePath, PathError};
 pub use pool::{PoolStats, Recyclable, SignalPool};
 pub use registry::{BuildError, NodeConfig, NodeRegistry};
 pub use rng::{StreamPosition, StreamRng};
+pub use stream_key::StreamKey;
 pub use signal::{
     Candidate, CandidateSet, DistHandle, FieldHandle, MaskHandle, Signal, TokenId, TokenSeqHandle,
 };

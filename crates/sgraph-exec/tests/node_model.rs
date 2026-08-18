@@ -145,7 +145,8 @@ fn a_structural_parameter_changes_the_node_that_is_built() {
         let node = registry.instantiate(&config).expect("builds");
 
         let mut state = RequestState::new(7);
-        let index = state.insert(path.clone(), node.as_ref()).expect("fresh path");
+        let key = common::key_by_id(path.as_str());
+        let index = state.insert(path.clone(), &key, node.as_ref()).expect("fresh path");
         let mut outputs = Vec::new();
         let result =
             state.apply(index, node.as_ref(), &mut pool, &[empty], &[], &mut outputs);
@@ -213,7 +214,8 @@ fn a_node_reads_the_value_resolved_for_this_evaluation_not_its_default() {
     pool.dist_mut(handle).entries.push(Candidate { id: 3, logit: 2.0, p: 0.0 });
 
     let mut state = RequestState::new(1);
-    let index = state.insert(path, node.as_ref()).expect("fresh path");
+    let key = common::key_by_id(path.as_str());
+    let index = state.insert(path.clone(), &key, node.as_ref()).expect("fresh path");
     let mut outputs = Vec::new();
     state
         .apply(
@@ -239,7 +241,8 @@ fn reading_an_unresolved_parameter_is_an_executor_bug_and_says_so() {
     let mut pool = SignalPool::new(N_VOCAB);
     let handle = Signal::Dist(pool.alloc_dist());
     let mut state = RequestState::new(1);
-    let index = state.insert(path, node.as_ref()).expect("fresh path");
+    let key = common::key_by_id(path.as_str());
+    let index = state.insert(path.clone(), &key, node.as_ref()).expect("fresh path");
     let mut outputs = Vec::new();
     let _ = state.apply(index, node.as_ref(), &mut pool, &[handle], &[], &mut outputs);
 }
@@ -255,7 +258,8 @@ fn a_node_that_leaves_an_output_port_unwritten_is_caught_d11() {
 
     let mut pool = SignalPool::new(N_VOCAB);
     let mut state = RequestState::new(1);
-    let index = state.insert(path, node.as_ref()).expect("fresh path");
+    let key = common::key_by_id(path.as_str());
+    let index = state.insert(path.clone(), &key, node.as_ref()).expect("fresh path");
     let mut outputs = Vec::new();
     let _ = state.apply(index, node.as_ref(), &mut pool, &[], &[], &mut outputs);
 }
@@ -271,7 +275,8 @@ fn emitting_the_wrong_signal_type_names_the_node_at_fault_not_its_consumer() {
 
     let mut pool = SignalPool::new(N_VOCAB);
     let mut state = RequestState::new(1);
-    let index = state.insert(path, node.as_ref()).expect("fresh path");
+    let key = common::key_by_id(path.as_str());
+    let index = state.insert(path.clone(), &key, node.as_ref()).expect("fresh path");
     let mut outputs = Vec::new();
     let _ = state.apply(index, node.as_ref(), &mut pool, &[], &[], &mut outputs);
 }
@@ -285,7 +290,8 @@ fn supplying_the_wrong_number_of_inputs_is_caught_before_the_node_runs() {
 
     let mut pool = SignalPool::new(N_VOCAB);
     let mut state = RequestState::new(1);
-    let index = state.insert(path, node.as_ref()).expect("fresh path");
+    let key = common::key_by_id(path.as_str());
+    let index = state.insert(path.clone(), &key, node.as_ref()).expect("fresh path");
     let mut outputs = Vec::new();
     let _ = state.apply(index, node.as_ref(), &mut pool, &[], &[], &mut outputs);
 }
@@ -303,7 +309,8 @@ fn an_evaluation_error_names_the_instance_that_produced_it() {
     let mut pool = SignalPool::new(N_VOCAB);
     let empty = Signal::Dist(pool.alloc_dist());
     let mut state = RequestState::new(1);
-    let index = state.insert(path.clone(), node.as_ref()).expect("fresh path");
+    let key = common::key_by_id(path.as_str());
+    let index = state.insert(path.clone(), &key, node.as_ref()).expect("fresh path");
     let mut outputs = Vec::new();
     let error = state
         .apply(index, node.as_ref(), &mut pool, &[empty], &[], &mut outputs)

@@ -58,7 +58,12 @@ impl CounterState {
 pub static COUNTER: NodeDeclaration = NodeDeclaration {
     type_name: "TestCounter",
     summary: "Emits how many tokens have been committed since reset.",
-    contract: Contract { requires_sorted: false, preserves_normalization: false, is_stateful: true },
+    contract: Contract {
+        requires_sorted: false,
+        preserves_normalization: false,
+        is_stateful: true,
+        is_stochastic: false,
+    },
     cost_class: CostClass::Free,
     params: &[],
     factory: |_| Ok(Box::new(Counter)),
@@ -160,7 +165,7 @@ impl Node for Scale {
 pub static ROLL: NodeDeclaration = NodeDeclaration {
     type_name: "TestRoll",
     summary: "Draws one number from this instance's RNG stream.",
-    contract: Contract::PURE,
+    contract: Contract { is_stochastic: true, ..Contract::PURE },
     cost_class: CostClass::Free,
     params: &[],
     factory: |_| Ok(Box::new(Roll)),
@@ -293,6 +298,41 @@ impl Node for Silent {
     }
 }
 
+/// Draws from the RNG while declaring itself deterministic. No stream is
+/// derived for such a node, so this must fail loudly rather than get one.
+pub static SNEAKY_ROLL: NodeDeclaration = NodeDeclaration {
+    type_name: "TestSneakyRoll",
+    summary: "Draws randomness its contract does not declare.",
+    contract: Contract::PURE,
+    cost_class: CostClass::Free,
+    params: &[],
+    factory: |_| Ok(Box::new(SneakyRoll)),
+};
+
+struct SneakyRoll;
+
+impl Node for SneakyRoll {
+    fn declaration(&self) -> &'static NodeDeclaration {
+        &SNEAKY_ROLL
+    }
+
+    fn ports(&self) -> &Ports {
+        &ROLL_PORTS
+    }
+
+    fn apply(
+        &self,
+        ctx: &mut EvalCtx<'_>,
+        _pool: &mut SignalPool,
+        _inputs: &[Signal],
+        outputs: &mut Outputs<'_>,
+    ) -> Result<(), EvalError> {
+        let draw = ctx.rng().next_u32();
+        outputs.emit(Signal::Scalar(draw as f32));
+        Ok(())
+    }
+}
+
 /// Emits a `bool` on a port declared `scalar`.
 pub static MISTYPED: NodeDeclaration = NodeDeclaration {
     type_name: "TestMistyped",
@@ -329,7 +369,17 @@ impl Node for Mistyped {
 // ------------------------------------------------------------- convenience
 
 /// Builds one node of the given type, with no structural parameters bound.
-pub fn build(registry: &NodeRegistry, type_name: &str, path: &sgraph_exec::InstancePath) -> Box<dyn Node> {
+pub fn build(
+    registry: &NodeRegistry,
+    type_name: &str,
+    path: &sgraph_exec::InstancePath,
+) -> Box<dyn Node> {
     let declaration = registry.get(type_name).expect("fixture type is registered");
     registry.instantiate(&NodeConfig::new(declaration, path)).expect("fixture builds")
+}
+
+/// A stream key for a node with no uid and no enclosing salted subgraph -- the
+/// shape a plain hand-written workflow produces.
+pub fn key_by_id(id: &str) -> sgraph_exec::StreamKey {
+    sgraph_exec::StreamKey::unsalted(sgraph_format::Identity::Named(id))
 }

@@ -58,12 +58,26 @@ pub struct Contract {
     /// checkpoint, restore, and reset. Cross-checked against `init_state` when
     /// the node is registered in a request.
     pub is_stateful: bool,
+
+    /// The node draws randomness, so it is allocated an RNG stream and its
+    /// stream position is checkpointed.
+    ///
+    /// Declared rather than inferred because two load-time checks need the
+    /// answer before anything runs: whether a checkpoint must carry a position
+    /// for this slot, and whether duplicating a subgraph without a
+    /// `stream_salt` is a correlation worth rejecting (section 4.6) or a
+    /// harmless copy of deterministic nodes.
+    pub is_stochastic: bool,
 }
 
 impl Contract {
-    /// Pointwise, order-independent, stateless: the common case.
-    pub const PURE: Self =
-        Self { requires_sorted: false, preserves_normalization: false, is_stateful: false };
+    /// Pointwise, order-independent, stateless, deterministic: the common case.
+    pub const PURE: Self = Self {
+        requires_sorted: false,
+        preserves_normalization: false,
+        is_stateful: false,
+        is_stochastic: false,
+    };
 }
 
 /// What a node costs, in the units section 5.1's meter reports.
@@ -327,7 +341,7 @@ pub struct NodeCtx<'a> {
     path: &'a InstancePath,
     node_type: &'static str,
     state: Option<&'a mut dyn NodeState>,
-    rng: &'a mut StreamRng,
+    rng: Option<&'a mut StreamRng>,
 }
 
 impl<'a> NodeCtx<'a> {
@@ -335,7 +349,7 @@ impl<'a> NodeCtx<'a> {
         path: &'a InstancePath,
         node_type: &'static str,
         state: Option<&'a mut dyn NodeState>,
-        rng: &'a mut StreamRng,
+        rng: Option<&'a mut StreamRng>,
     ) -> Self {
         Self { path, node_type, state, rng }
     }
@@ -363,10 +377,15 @@ impl<'a> NodeCtx<'a> {
         crate::state::downcast_mut(slot)
     }
 
-    /// This instance's random stream, derived from `(request_seed, path)`
-    /// (section 6.5).
+    /// This instance's random stream (section 6.5).
+    ///
+    /// Panics for a node whose contract does not declare `is_stochastic`: no
+    /// stream was derived for it, and silently deriving one on demand would
+    /// make a checkpoint that omits its position wrong.
+    #[track_caller]
     pub fn rng(&mut self) -> &mut StreamRng {
-        self.rng
+        let node_type = self.node_type;
+        self.rng.as_deref_mut().unwrap_or_else(|| deterministic(node_type))
     }
 
     /// Tags a parameter rejection with the node that produced it.
@@ -393,6 +412,15 @@ impl<'a> NodeCtx<'a> {
     fn state_slot(&self) -> &dyn NodeState {
         self.state.as_deref().unwrap_or_else(|| stateless(self.node_type))
     }
+}
+
+#[cold]
+#[track_caller]
+fn deterministic(node_type: &str) -> ! {
+    panic!(
+        "node type {node_type} drew from its RNG stream, but its contract declares \
+         is_stochastic = false, so no stream was derived for it"
+    )
 }
 
 #[cold]
