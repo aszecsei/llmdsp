@@ -349,3 +349,73 @@ fn stats_report_allocation_pressure_for_the_cost_meter() {
     pool.release(Signal::Dist(b));
     assert_eq!(pool.stats().peak_live_dists, 3);
 }
+
+// -------------------------------------------------------------- ordering
+
+/// The partial sorts the schedule exists to buy (section 6.5). Only the named
+/// end is ordered; the rest is left wherever selection put it, which is what
+/// makes a `Top(40)` of 128k a different operation from a full sort.
+fn scattered() -> Vec<Candidate> {
+    [3.0, -1.0, 7.0, 0.5, -4.0, 2.0]
+        .into_iter()
+        .enumerate()
+        .map(|(id, logit)| candidate(id as i32, logit))
+        .collect()
+}
+
+#[test]
+fn a_partial_descending_sort_orders_only_the_leading_k() {
+    let mut set = sgraph_exec::CandidateSet {
+        entries: scattered(),
+        sorted: false,
+        normalized: false,
+    };
+
+    set.sort_descending(Some(2));
+
+    let logits: Vec<f32> = set.entries.iter().map(|c| c.logit).collect();
+    assert_eq!(&logits[..2], &[7.0, 3.0], "the two largest, in order");
+    assert!(
+        logits[2..].iter().all(|logit| *logit <= 3.0),
+        "and nothing larger left behind them: {logits:?}"
+    );
+    assert!(set.sorted);
+}
+
+#[test]
+fn a_partial_ascending_sort_orders_only_the_trailing_k() {
+    // What `SortRequirement::Bottom` asks for: a gate trimming from the tail
+    // needs the smallest few and nothing else.
+    let mut set = sgraph_exec::CandidateSet {
+        entries: scattered(),
+        sorted: false,
+        normalized: false,
+    };
+
+    set.sort_ascending(Some(2));
+
+    let logits: Vec<f32> = set.entries.iter().map(|c| c.logit).collect();
+    assert_eq!(&logits[..2], &[-4.0, -1.0], "the two smallest, in order");
+    assert!(
+        logits[2..].iter().all(|logit| *logit >= -1.0),
+        "and nothing smaller left behind them: {logits:?}"
+    );
+    assert!(
+        !set.sorted,
+        "`sorted` names the descending order specifically, and this is the other one"
+    );
+}
+
+#[test]
+fn asking_for_more_than_the_set_holds_sorts_all_of_it() {
+    let mut set = sgraph_exec::CandidateSet {
+        entries: scattered(),
+        sorted: false,
+        normalized: false,
+    };
+
+    set.sort_descending(Some(999));
+
+    let logits: Vec<f32> = set.entries.iter().map(|c| c.logit).collect();
+    assert_eq!(logits, vec![7.0, 3.0, 2.0, 0.5, -1.0, -4.0]);
+}

@@ -113,19 +113,45 @@ impl CandidateSet {
     /// A partial sort where `keep` is smaller than the set, which at a 128k
     /// vocabulary is the difference the whole sort schedule exists to buy.
     pub fn sort_descending(&mut self, keep: Option<usize>) {
-        let compare = |a: &Candidate, b: &Candidate| {
+        self.sorted = true;
+        self.sort_by_logit(keep, |a, b| {
             b.logit
                 .partial_cmp(&a.logit)
                 .unwrap_or(std::cmp::Ordering::Equal)
-        };
+        });
+    }
+
+    /// Orders by ascending logit, or the leading `keep` of them.
+    ///
+    /// What [`SortRequirement::Bottom`](crate::SortRequirement::Bottom) asks
+    /// for: a gate trimming from the tail needs the *smallest* few in order and
+    /// nothing else. `sorted` stays false afterwards, which is not a
+    /// contradiction -- that flag names the descending order specifically, and
+    /// this establishes the other one.
+    pub fn sort_ascending(&mut self, keep: Option<usize>) {
+        self.sorted = false;
+        self.sort_by_logit(keep, |a, b| {
+            a.logit
+                .partial_cmp(&b.logit)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+    }
+
+    /// The shared body of both: a partial sort when `keep` is smaller than the
+    /// set, a full one otherwise. The two differ only in which end they bring
+    /// to the front, so the selection logic lives here once.
+    fn sort_by_logit(
+        &mut self,
+        keep: Option<usize>,
+        compare: impl Fn(&Candidate, &Candidate) -> std::cmp::Ordering,
+    ) {
         match keep {
             Some(keep) if keep < self.entries.len() => {
-                self.entries.select_nth_unstable_by(keep, compare);
-                self.entries[..keep].sort_unstable_by(compare);
+                self.entries.select_nth_unstable_by(keep, &compare);
+                self.entries[..keep].sort_unstable_by(&compare);
             }
-            _ => self.entries.sort_unstable_by(compare),
+            _ => self.entries.sort_unstable_by(&compare),
         }
-        self.sorted = true;
     }
 
     /// Clears contents while keeping the allocation. Flags reset to false
